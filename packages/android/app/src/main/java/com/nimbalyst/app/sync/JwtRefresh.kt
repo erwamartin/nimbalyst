@@ -17,7 +17,7 @@ internal const val JWT_REFRESH_INTERVAL_MS = 4L * 60L * 1000L
 sealed interface TokenRefresh {
     data class Refreshed(val credentials: PairingCredentials) : TokenRefresh
 
-    /** The auth server refused the session token (401/403), or there is no token to send. */
+    /** The auth server refused the session token (401/403/404), or there is no token to send. */
     data object Rejected : TokenRefresh
 
     /** No verdict on the session: offline, a timeout, a server error, an unreadable answer. */
@@ -93,7 +93,8 @@ internal class HttpTokenRefresher(private val gson: Gson) : TokenRefresher {
             val responseCode = connection.responseCode
             if (responseCode != 200) {
                 Log.w(TAG, "JWT refresh failed with status $responseCode")
-                return if (responseCode == 401 || responseCode == 403) TokenRefresh.Rejected else TokenRefresh.Unavailable
+                // Stytch answers 404 for a revoked or unknown session, as iOS AuthManager handles.
+                return if (responseCode in REJECTED_STATUSES) TokenRefresh.Rejected else TokenRefresh.Unavailable
             }
 
             val responseBody = connection.inputStream.bufferedReader().readText()
@@ -124,5 +125,6 @@ internal class HttpTokenRefresher(private val gson: Gson) : TokenRefresher {
     private companion object {
         const val TAG = "JwtRefresh"
         const val TIMEOUT_MS = 15_000
+        val REJECTED_STATUSES = setOf(401, 403, 404)
     }
 }
