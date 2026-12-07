@@ -38,6 +38,12 @@ internal class AuthHealthTracker(private val clock: () -> Long = System::current
         _health.value = AuthHealth.Ok
     }
 
+    /** Records a session the auth server reports dead (expired, revoked or unknown): signs out at once. */
+    @Synchronized
+    fun recordExpired() {
+        _health.value = AuthHealth.SignedOut("Your session has expired. Please sign in again.")
+    }
+
     /** Records a refresh the auth server rejected and returns the resulting health. Never call it for a network failure. */
     @Synchronized
     fun recordFailure(): AuthHealth {

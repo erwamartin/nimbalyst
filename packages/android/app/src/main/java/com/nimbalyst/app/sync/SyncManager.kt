@@ -650,12 +650,14 @@ class SyncManager internal constructor(
             is TokenRefresh.Refreshed -> result.credentials
             // Offline or a server error: no verdict on the session, so it never counts toward sign-out.
             TokenRefresh.Unavailable -> return
+            TokenRefresh.Expired -> {
+                auth.recordExpired()
+                signOutSession()
+                return
+            }
             TokenRefresh.Rejected -> {
-                if (auth.recordFailure() is AuthHealth.SignedOut) {
-                    // Escalate rather than retry forever: clear the session so the UI shows login.
-                    disconnect()
-                    credentialStore.credentials?.let { credentialStore.save(it.signedOut()) }
-                }
+                // Escalate rather than retry forever: clear the session so the UI shows login.
+                if (auth.recordFailure() is AuthHealth.SignedOut) signOutSession()
                 return
             }
         }
@@ -671,6 +673,11 @@ class SyncManager internal constructor(
         // active session, and nothing rejoins it (NIM-7271).
         applyAuthToken(refreshed.authJwt.orEmpty())
         Log.d(TAG, "JWT refreshed successfully")
+    }
+
+    private fun signOutSession() {
+        disconnect()
+        credentialStore.credentials?.let { credentialStore.save(it.signedOut()) }
     }
 
     /**

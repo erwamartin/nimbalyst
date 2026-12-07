@@ -402,4 +402,27 @@ class SyncManagerLifecycleTest {
         failing.connect()
         assertEquals(AuthHealth.Ok, failing.authHealth.value)
     }
+
+    @Test
+    fun `an expired session signs the user out on the first refresh, keeping the pairing`() = runBlocking {
+        val expired = SyncManager(
+            context = ApplicationProvider.getApplicationContext(),
+            repository = repository,
+            credentialStore = store,
+            notificationManager = NotificationManager(ApplicationProvider.getApplicationContext()),
+            scope = scope,
+            socketFactory = factory,
+            tokenRefresher = TokenRefresher { TokenRefresh.Expired },
+        )
+        expired.connect()
+        indexSockets().last().open()
+
+        expired.refreshJwt()
+
+        assertTrue(expired.authHealth.value is AuthHealth.SignedOut)
+        val credentials = store.credentials!!
+        assertFalse(credentials.hasAuthToken)
+        assertEquals("test-seed", credentials.encryptionSeed)
+        assertFalse(expired.state.value.indexConnected)
+    }
 }

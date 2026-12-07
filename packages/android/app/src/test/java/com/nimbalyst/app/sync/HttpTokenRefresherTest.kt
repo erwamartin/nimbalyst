@@ -34,9 +34,10 @@ class HttpTokenRefresherTest {
         }
 
     @Test
-    fun `an unknown or revoked session is rejected so the app asks to sign in again`() {
-        assertEquals(TokenRefresh.Rejected, refreshAnswered(404))
-        assertEquals(TokenRefresh.Rejected, refreshAnswered(401))
+    fun `a revoked, unknown or expired session asks to sign in again at once, as on iOS`() {
+        assertEquals(TokenRefresh.Expired, refreshAnswered(404))
+        assertEquals(TokenRefresh.Expired, refreshAnswered(401))
+        assertEquals(TokenRefresh.Rejected, refreshAnswered(403))
         assertEquals(TokenRefresh.Unavailable, refreshAnswered(500))
     }
 }

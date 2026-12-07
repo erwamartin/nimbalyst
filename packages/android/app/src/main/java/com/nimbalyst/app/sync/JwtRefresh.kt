@@ -13,11 +13,14 @@ import kotlinx.coroutines.withContext
 // Stytch JWTs expire after ~5 minutes. Refresh every 4 minutes to stay connected.
 internal const val JWT_REFRESH_INTERVAL_MS = 4L * 60L * 1000L
 
-/** What one refresh attempt proved. Only [Rejected] says anything about the session itself. */
+/** What one refresh attempt proved. [Expired] and [Rejected] say something about the session itself. */
 sealed interface TokenRefresh {
     data class Refreshed(val credentials: PairingCredentials) : TokenRefresh
 
-    /** The auth server refused the session token (401/403/404), or there is no token to send. */
+    /** The session is dead (401 expired, 404 revoked or unknown): sign in again now, as iOS does. */
+    data object Expired : TokenRefresh
+
+    /** The auth server refused the session token for another reason (403), or there is no token to send. */
     data object Rejected : TokenRefresh
 
     /** No verdict on the session: offline, a timeout, a server error, an unreadable answer. */
@@ -93,8 +96,11 @@ internal class HttpTokenRefresher(private val gson: Gson) : TokenRefresher {
             val responseCode = connection.responseCode
             if (responseCode != 200) {
                 Log.w(TAG, "JWT refresh failed with status $responseCode")
-                // Stytch answers 404 for a revoked or unknown session, as iOS AuthManager handles.
-                return if (responseCode in REJECTED_STATUSES) TokenRefresh.Rejected else TokenRefresh.Unavailable
+                return when (responseCode) {
+                    401, 404 -> TokenRefresh.Expired
+                    403 -> TokenRefresh.Rejected
+                    else -> TokenRefresh.Unavailable
+                }
             }
 
             val responseBody = connection.inputStream.bufferedReader().readText()
@@ -124,7 +130,5 @@ internal class HttpTokenRefresher(private val gson: Gson) : TokenRefresher {
 
     private companion object {
         const val TAG = "JwtRefresh"
-        const val TIMEOUT_MS = 15_000
-        val REJECTED_STATUSES = setOf(401, 403, 404)
-    }
+        const val TIMEOUT_MS = 15_000    }
 }
