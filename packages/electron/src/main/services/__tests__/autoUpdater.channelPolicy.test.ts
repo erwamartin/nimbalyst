@@ -1,10 +1,38 @@
 // @vitest-environment node
 import { beforeEach, expect, it, vi } from 'vitest';
 
-const settings = vi.hoisted(() => ({ channel: 'stable' }));
-vi.mock('../../utils/store', () => ({ getReleaseChannel: () => settings.channel, store: {} }));
+const settings = vi.hoisted(() => ({
+  channel: 'stable',
+  version: '0.78.1',
+  upstreamNotifications: false,
+}));
+const electron = vi.hoisted(() => ({
+  openExternal: vi.fn(async () => undefined),
+  showNotification: vi.fn(),
+}));
+vi.mock('../../utils/store', () => ({
+  getReleaseChannel: () => settings.channel,
+  store: {
+    get: () => settings.upstreamNotifications,
+    set: (_key: string, enabled: boolean) => { settings.upstreamNotifications = enabled; },
+  },
+}));
 vi.mock('../../utils/ipcRegistry', () => ({ safeHandle: vi.fn(), safeOn: vi.fn() }));
-vi.mock('electron', () => ({ app: { removeAllListeners: vi.fn(), getPath: () => '/nonexistent-user-data' }, BrowserWindow: {}, dialog: {} }));
+vi.mock('electron', () => ({
+  app: {
+    removeAllListeners: vi.fn(),
+    getPath: () => '/nonexistent-user-data',
+    getVersion: () => settings.version,
+  },
+  BrowserWindow: {},
+  dialog: {},
+  shell: { openExternal: electron.openExternal },
+  Notification: class {
+    static isSupported() { return true; }
+    on() {}
+    show() { electron.showNotification(); }
+  },
+}));
 vi.mock('electron-log/main', () => ({ default: { transports: { file: {} }, info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 vi.mock('../analytics/AnalyticsService', () => ({ AnalyticsService: {} }));
 vi.mock('../../ipc/SessionStateHandlers', () => ({ hasActiveStreamingSessions: vi.fn() }));
@@ -33,11 +61,15 @@ vi.mock('electron-updater', async () => {
 });
 
 import { autoUpdater } from 'electron-updater';
+import { safeHandle, safeOn } from '../../utils/ipcRegistry';
 import { AutoUpdaterService } from '../autoUpdater';
 
 beforeEach(() => {
   autoUpdater.removeAllListeners();
   settings.channel = 'stable';
+  settings.version = '0.78.1';
+  settings.upstreamNotifications = false;
+  vi.clearAllMocks();
 });
 
 it('refuses older releases through launch, repeated checks, and channel changes', async () => {
@@ -69,4 +101,41 @@ it('stops extension-started commands before installing an update', async () => {
 
   await vi.waitFor(() => expect(order).toContain('install'));
   expect(order).toEqual(['commands stopped', 'install']);
+});
+
+it('checks personal builds only by preference and never offers an upstream installer', async () => {
+  settings.version = '0.78.1+erwan.2';
+  settings.channel = 'alpha';
+  const check = vi.spyOn(autoUpdater, 'checkForUpdates').mockResolvedValue(null);
+  try {
+    const service = new AutoUpdaterService();
+    expect(autoUpdater.channel).toBe('latest');
+    expect(autoUpdater.autoDownload).toBe(false);
+    expect(autoUpdater.autoInstallOnAppQuit).toBe(false);
+    expect(safeHandle).not.toHaveBeenCalledWith('download-update', expect.any(Function));
+    expect(safeHandle).not.toHaveBeenCalledWith('quit-and-install', expect.any(Function));
+    expect(safeOn).not.toHaveBeenCalledWith('update-toast:install', expect.any(Function));
+
+    await service.checkForUpdates();
+    expect(check).not.toHaveBeenCalled();
+    await service.checkForUpdatesWithUI();
+    expect(electron.openExternal).toHaveBeenCalledWith('https://github.com/nimbalyst/nimbalyst/releases');
+    expect(check).not.toHaveBeenCalled();
+
+    const setPreference = vi.mocked(safeHandle).mock.calls.find(([channel]) => channel === 'personal-updates:set')?.[1];
+    expect(setPreference).toBeDefined();
+    const event = {} as Parameters<NonNullable<typeof setPreference>>[0];
+    expect(() => setPreference?.(event, 'yes')).toThrow();
+    setPreference?.(event, true);
+    expect(check).toHaveBeenCalledTimes(1);
+    const release = { version: '0.78.2', files: [], path: '', sha512: '', releaseDate: '2026-11-25' };
+    autoUpdater.emit('update-available', release);
+    autoUpdater.emit('update-available', release);
+    expect(electron.showNotification).toHaveBeenCalledTimes(1);
+    setPreference?.(event, false);
+    autoUpdater.emit('update-available', { ...release, version: '0.78.3' });
+    expect(electron.showNotification).toHaveBeenCalledTimes(1);
+  } finally {
+    check.mockRestore();
+  }
 });

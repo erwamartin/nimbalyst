@@ -284,6 +284,7 @@ interface AppStoreSchema {
   // Auto-update suppression (when user dismisses an update)
   updateDismissedVersion?: string;
   updateDismissedAt?: number;
+  notifyAboutUpstreamUpdates?: boolean;
   // Voice Mode settings
   voiceMode?: {
     enabled: boolean; // Master toggle for voice mode feature

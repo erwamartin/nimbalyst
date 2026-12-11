@@ -1,5 +1,5 @@
 import { autoUpdater } from 'electron-updater';
-import { app, BrowserWindow, dialog } from 'electron';
+import { app, BrowserWindow, dialog, Notification, shell } from 'electron';
 import log from 'electron-log/main';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -34,6 +34,7 @@ export { classifyUpdateError, categorizeDownloadDuration, isWindowsRenameLockErr
 
 // Reminder suppression duration: 24 hours
 const REMINDER_SUPPRESSION_DURATION_MS = 24 * 60 * 60 * 1000;
+const UPSTREAM_RELEASES_URL = 'https://github.com/nimbalyst/nimbalyst/releases';
 const GITHUB_UPDATE_PROVIDER = {
   provider: 'github' as const,
   owner: 'nimbalyst',
@@ -47,6 +48,8 @@ const GITHUB_UPDATE_PROVIDER = {
 const getDurationCategory = categorizeDownloadDuration;
 
 export class AutoUpdaterService {
+  private readonly personalBuild = /\+erwan\.\d+$/.test(app.getVersion());
+  private notifiedUpstreamVersion?: string;
   private updateCheckInterval: NodeJS.Timeout | null = null;
   private isCheckingForUpdate = false;
   private isManualCheck = false; // Track if this is a user-initiated check (for showing up-to-date toast)
@@ -66,6 +69,25 @@ export class AutoUpdaterService {
     // Configure electron-updater logger
     log.transports.file.level = 'info';
     autoUpdater.logger = log;
+
+    safeHandle('get-current-version', () => app.getVersion());
+    safeHandle('personal-updates:get', () =>
+      this.personalBuild ? store.get('notifyAboutUpstreamUpdates') === true : null
+    );
+
+    if (this.personalBuild) {
+      autoUpdater.autoDownload = false;
+      autoUpdater.autoInstallOnAppQuit = false;
+      this.configureFeedURL();
+      autoUpdater.on('error', (error) => log.error('Upstream update check failed:', error));
+      autoUpdater.on('update-available', ({ version }) => this.notifyAboutUpstreamRelease(version));
+      safeHandle('personal-updates:set', (_event, enabled: unknown) => {
+        if (typeof enabled !== 'boolean') throw new Error('Expected a boolean update preference');
+        store.set('notifyAboutUpstreamUpdates', enabled);
+        if (enabled) void this.checkForUpdates();
+      });
+      return;
+    }
 
     // Configure auto-updater. autoDownload=true: both background polls and the
     // manual "Check for Updates" trigger download immediately, then surface a
@@ -90,7 +112,7 @@ export class AutoUpdaterService {
   }
 
   private configureFeedURL() {
-    const channel = getReleaseChannel();
+    const channel = this.personalBuild ? 'stable' : getReleaseChannel();
 
     log.info(`Configuring ${channel} channel updates from GitHub`);
     autoUpdater.allowPrerelease = channel === 'alpha';
@@ -457,10 +479,6 @@ export class AutoUpdaterService {
       this.performQuitAndInstall();
     });
 
-    safeHandle('get-current-version', () => {
-      return app.getVersion();
-    });
-
     // Toast-based update IPC handlers
     safeOn('update-toast:download', async () => {
       try {
@@ -614,7 +632,39 @@ export class AutoUpdaterService {
     return AutoUpdaterService.isUpdating;
   }
 
+  private notifyAboutUpstreamRelease(version: string) {
+    if (store.get('notifyAboutUpstreamUpdates') !== true ||
+        this.notifiedUpstreamVersion === version || !Notification.isSupported()) return;
+
+    const notification = new Notification({
+      title: 'New Nimbalyst release',
+      body: `Nimbalyst ${version} is available upstream. Click to see the release notes.`,
+    });
+    notification.on('click', () => void this.openUpstreamReleases());
+    notification.show();
+    this.notifiedUpstreamVersion = version;
+  }
+
+  private async openUpstreamReleases() {
+    try {
+      await shell.openExternal(UPSTREAM_RELEASES_URL);
+    } catch (error) {
+      log.error('Failed to open upstream releases:', error);
+    }
+  }
+
   public async checkForUpdates() {
+    if (this.personalBuild) {
+      if (store.get('notifyAboutUpstreamUpdates') === true) {
+        try {
+          await autoUpdater.checkForUpdates();
+        } catch (error) {
+          log.error('Failed to check for upstream releases:', error);
+        }
+      }
+      return;
+    }
+
     if (this.isCheckingForUpdate) {
       log.info('Already checking for updates, skipping...');
       return;
@@ -629,6 +679,11 @@ export class AutoUpdaterService {
   }
 
   public async checkForUpdatesWithUI() {
+    if (this.personalBuild) {
+      await this.openUpstreamReleases();
+      return;
+    }
+
     if (this.isCheckingForUpdate) {
       // Already checking, don't show anything - the checking toast is already visible
       return;
