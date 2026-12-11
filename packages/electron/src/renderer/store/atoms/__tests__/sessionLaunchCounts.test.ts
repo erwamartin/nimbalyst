@@ -33,9 +33,11 @@ describe('session launch count hydration', () => {
   it('shows a remote host session running and unread, and clears both when the host reports otherwise', async () => {
     const store = createStore();
     const remote = { id: 'remote', createdAt: 1, updatedAt: 1, remoteHostDeviceId: 'studio', phase: 'validating' };
-    const invoke = vi.fn()
-      .mockResolvedValueOnce({ success: true, sessions: [{ ...remote, remoteExecuting: true, hasUnread: true }, { id: 'local', createdAt: 1, updatedAt: 1 }] })
-      .mockResolvedValueOnce({ success: true, sessions: [{ ...remote, remoteExecuting: false, hasUnread: false }] });
+    const lists = [
+      { success: true, sessions: [{ ...remote, remoteExecuting: true, hasUnread: true }, { id: 'local', createdAt: 1, updatedAt: 1 }] },
+      { success: true, sessions: [{ ...remote, remoteExecuting: false, hasUnread: false }] },
+    ];
+    const invoke = vi.fn(async (channel: string) => channel === 'sessions:list' ? lists.shift() : { success: true, counts: {} });
     vi.stubGlobal('window', { electronAPI: { invoke } });
     store.set(sessionListWorkspaceAtom, '/project');
     store.set(sessionProcessingAtom('local'), true);
