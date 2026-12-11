@@ -38,6 +38,7 @@ const EFFORT_RANK: Record<EffortLevel, number> = {
  * ceiling is rejected by codex, so callers clamp rather than pass through.
  */
 const CODEX_EFFORT_CEILINGS: Readonly<Record<string, EffortLevel>> = {
+  'gpt-6.3-astra': 'ultra',
   'gpt-6.2-sol': 'ultra',
   'gpt-6.2-astra': 'ultra',
   'gpt-6-astra': 'ultra',
