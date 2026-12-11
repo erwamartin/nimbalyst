@@ -314,8 +314,40 @@ describe('OpenAICodexProvider', () => {
     });
     expect(ids).not.toContain('openai-codex:gpt-6-internal');
     expect(ids.filter((id) => id === 'openai-codex:gpt-6.1-sol')).toHaveLength(1);
-    // Built-in models the catalog omits stay selectable.
-    expect(ids).toContain('openai-codex:gpt-5.4-mini');
+  });
+
+  // #1895: the menu is what the installed codex reports. The built-in list is
+  // only the fallback when discovery fails, so a built-in model the CLI does
+  // not list is not offered, and a listed model keeps the built-in metadata.
+  it('shows only the models codex model/list reports when discovery succeeds', async () => {
+    const models = await OpenAICodexProvider.getModels(undefined, {
+      listCatalogModels: async () => [
+        { id: 'gpt-6.2-nova', displayName: 'GPT-6.2 Nova', hidden: false, isDefault: false },
+        { id: 'gpt-6.1-sol', displayName: 'GPT-6.1-Sol', hidden: false, isDefault: true },
+        { id: 'gpt-6-internal', displayName: 'Internal', hidden: true, isDefault: false },
+      ],
+    });
+
+    expect(models.map((model) => model.id)).toEqual([
+      'openai-codex:gpt-6.2-nova',
+      'openai-codex:gpt-6.1-sol',
+    ]);
+    expect(models[1]).toEqual(expect.objectContaining({ contextWindow: 272000, maxTokens: 128000 }));
+  });
+
+  it('keeps an SDK-reported model the built-in list does not know', async () => {
+    const models = await OpenAICodexProvider.getModels(undefined, {
+      loadSdkModule: async () =>
+        ({
+          Codex: class {
+            listModels = async () => ({ data: [{ id: 'gpt-7-preview', name: 'GPT-7 Preview' }] });
+            startThread = vi.fn();
+            resumeThread = vi.fn();
+          },
+        }) as any,
+    });
+
+    expect(models.map((model) => model.id)).toContain('openai-codex:gpt-7-preview');
   });
 
   it('falls back to the built-in Codex model list when model/list fails', async () => {
@@ -1177,27 +1209,16 @@ describe('OpenAICodexProvider', () => {
     expect(mcpServers.Customer_io_2).toEqual({
       url: 'https://mcp.customer.io/alternate',
     });
+    // In the app, Nimbalyst points OAuth servers at its own gateway before
+    // they get here. A config arriving unconverted is handed to Codex as plain
+    // Streamable HTTP; no OAuth helper is launched and no client secret is
+    // emitted into the Codex config or a command line.
     expect(mcpServers.slack_oauth).toEqual({
-      command: 'npx',
-      args: [
-        '-y',
-        'mcp-remote',
-        'https://mcp.slack.com/mcp',
-        '3118',
-        '--transport',
-        'http-only',
-        '--resource',
-        'https://slack.com',
-        '--auth-timeout',
-        '60',
-        '--header',
-        'X-Tenant:workspace-1',
-        '--static-oauth-client-metadata',
-        '{"scope":"channels:history chat:write"}',
-        '--static-oauth-client-info',
-        '{"client_id":"slack-client-id","client_secret":"slack-client-secret"}',
-      ],
+      url: 'https://mcp.slack.com/mcp',
+      http_headers: { 'X-Tenant': 'workspace-1' },
     });
+    expect(JSON.stringify(mcpServers)).not.toContain('slack-client-secret');
+    expect(JSON.stringify(mcpServers)).not.toContain('mcp-remote');
   });
 
   it('emits tool_call chunks from streamed MCP tool events', async () => {
@@ -2184,5 +2205,55 @@ describe('OpenAICodexProvider', () => {
         warnSpy.mockRestore();
       }
     });
+  });
+});
+
+// #1895: the ACP Codex menu is what the codex-acp adapter reports in its
+// session/new answer (`models.availableModels`, ACP `SessionModelState`). The
+// adapter embeds its own codex core, older than the bundled codex binary, so
+// the bundled binary's model/list cannot stand in for it.
+describe('OpenAICodexACPProvider model menu (#1895)', () => {
+  beforeEach(() => {
+    OpenAICodexACPProvider.resetReportedModels();
+  });
+
+  it('lists the models the adapter reported, keeping built-in limits as metadata', async () => {
+    OpenAICodexACPProvider.recordReportedModels({
+      currentModelId: 'gpt-5.4',
+      availableModels: [
+        { modelId: 'gpt-5.4', name: 'gpt-5.4', description: 'Latest frontier model' },
+        { modelId: 'gpt-5.3-codex', name: 'gpt-5.3-codex' },
+      ],
+    });
+
+    const models = await OpenAICodexACPProvider.getModels();
+
+    expect(models).toEqual([
+      { id: 'openai-codex-acp:gpt-5.4', name: 'gpt-5.4', provider: 'openai-codex-acp', contextWindow: 400000, maxTokens: 128000 },
+      // Unknown to the built-in list: listed with the adapter's name and no
+      // invented limits.
+      { id: 'openai-codex-acp:gpt-5.3-codex', name: 'gpt-5.3-codex', provider: 'openai-codex-acp' },
+    ]);
+  });
+
+  it('keeps the last reported list when a later session reports nothing usable', async () => {
+    OpenAICodexACPProvider.recordReportedModels({ currentModelId: 'gpt-5.4', availableModels: [{ modelId: 'gpt-5.4', name: 'GPT-5.4' }] });
+    OpenAICodexACPProvider.recordReportedModels(null);
+    OpenAICodexACPProvider.recordReportedModels({ currentModelId: 'x', availableModels: [] });
+    OpenAICodexACPProvider.recordReportedModels({ availableModels: [{ name: 'no id' }] });
+
+    expect((await OpenAICodexACPProvider.getModels()).map((model) => model.id)).toEqual(['openai-codex-acp:gpt-5.4']);
+  });
+
+  it('falls back to the built-in list before any session has reported', async () => {
+    const ids = (await OpenAICodexACPProvider.getModels()).map((model) => model.id);
+    expect(ids).toContain('openai-codex-acp:gpt-5.6-sol');
+    expect(ids.length).toBeGreaterThan(1);
+  });
+
+  it('reports whether the list changed so the cached menu can be dropped', () => {
+    const report = { currentModelId: 'gpt-5.4', availableModels: [{ modelId: 'gpt-5.4', name: 'GPT-5.4' }] };
+    expect(OpenAICodexACPProvider.recordReportedModels(report)).toBe(true);
+    expect(OpenAICodexACPProvider.recordReportedModels(report)).toBe(false);
   });
 });

@@ -48,7 +48,8 @@ vi.mock('../../file/WorkspaceWatcher.ts', () => ({
   stopProjectFileSync: mocks.stopProjectFileSync,
 }));
 
-vi.mock('@nimbalyst/runtime', () => ({
+vi.mock('@nimbalyst/runtime/core/FileSystemService', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@nimbalyst/runtime/core/FileSystemService')>()),
   setFileSystemService: mocks.setFileSystemService,
   clearFileSystemService: mocks.clearFileSystemService,
   setFileSystemServiceFor: mocks.setFileSystemServiceFor,
@@ -280,6 +281,23 @@ describe('MultiProjectRailHandlers', () => {
       expect(mocks.startWorkspaceWatcher).toHaveBeenCalledWith(expect.anything(), '/ws/b');
       expect(mocks.setFileSystemService).toHaveBeenCalledTimes(1);
       expect(mocks.windowStates.get(1)?.activeWorkspacePath).toBe('/ws/b');
+    });
+
+    it('tells the menu when the project on screen changes, so Cmd+N follows the new project\'s mode (#1677)', async () => {
+      const { onContentModeChanged } = await import('../../menu/menuShortcuts');
+      const refresh = vi.fn();
+      onContentModeChanged(refresh);
+      await invoke('workspace:set-active', { workspacePath: '/ws/a' }, 1);
+      refresh.mockClear();
+
+      await invoke('workspace:set-active', { workspacePath: '/ws/b' }, 1);
+      expect(refresh).toHaveBeenCalledTimes(1);
+      expect(mocks.windowStates.get(1)?.activeWorkspacePath).toBe('/ws/b');
+
+      // Closing the project on screen leaves no mode until the next one is set active.
+      refresh.mockClear();
+      await invoke('workspace:unregister-additional', { workspacePath: '/ws/b' }, 1);
+      expect(refresh).toHaveBeenCalledTimes(1);
     });
 
     it('is idempotent when the path is already active', async () => {

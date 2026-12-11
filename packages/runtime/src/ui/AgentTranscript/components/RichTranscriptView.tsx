@@ -12,11 +12,14 @@ import { TranscriptSearchBar } from './TranscriptSearchBar';
 import { setSessionIsAtBottom, getSessionIsAtBottom } from '../../../store/atoms/transcriptScroll';
 import { isAppleMobileWebKit } from '../../../utils/platform';
 import { usePendingPermissionNavigation } from './usePendingPermissionNavigation';
-import { usePendingQuestionNavigation } from './usePendingQuestionNavigation';
+import { newestPendingQuestion, usePendingQuestionNavigation } from './usePendingQuestionNavigation';
 import { useElapsedTimeRef } from './CustomToolWidgets/useElapsedTime';
 import type { SubagentChildContext, TranscriptToolShared } from './TranscriptToolCard';
 import { TranscriptMessageRow, computeTranscriptRowInfos, type TranscriptRowInfo } from './TranscriptMessageRow';
 import { TranscriptImageGalleryProvider } from './TranscriptImageGallery';
+import { PendingQuestionFallback, type PendingQuestionPrompt } from './CustomToolWidgets/PendingQuestionFallback';
+import { formatApiRetryText } from '../utils/apiRetryText';
+import type { ApiRetryInfo } from '../../../ai/server/providers/claudeCode/apiRetry';
 
 // Edit/diff extraction moved with the tool card; re-exported for existing importers.
 export {
@@ -220,7 +223,7 @@ if (typeof document !== 'undefined') {
 /**
  * Inline component for displaying prompt additions (system prompt, user message, and attachments)
  * Shows as collapsible sections after user messages when the developer option is enabled
- * Persists across messages so users can reference additions from previous prompts
+ * Shows the latest prompt additions reported by the provider in this session.
  */
 const PromptAdditionsInline: React.FC<{
   systemPromptAddition: string | null;
@@ -283,20 +286,11 @@ const PromptAdditionsInline: React.FC<{
 
   return (
     <div
-      className="ml-6 mt-2 rounded-md border border-[var(--nim-border)] bg-[var(--nim-bg-tertiary)] text-xs"
+      className="prompt-additions-inline ml-6 mt-2 rounded-md border border-[var(--nim-border)] bg-[var(--nim-bg-tertiary)] text-xs"
       style={{ maxHeight: '400px', overflowY: 'auto' }}
     >
       <div className="flex items-center gap-2 px-3 py-2 border-b border-[var(--nim-border)]">
-        <span
-          className="px-1.5 py-0.5 rounded text-[10px] font-semibold uppercase"
-          style={{
-            backgroundColor: 'var(--nim-warning)',
-            color: 'var(--nim-bg)',
-          }}
-        >
-          Dev
-        </span>
-        <span className="text-[var(--nim-text-muted)]">Prompt Additions</span>
+        <span className="text-[var(--nim-text-muted)]">Latest prompt additions</span>
         <span className="ml-auto text-[11px] text-[var(--nim-text-faint)]">
           {formatTimestamp(timestamp)}
         </span>
@@ -375,6 +369,14 @@ interface RichTranscriptViewProps {
   isProcessing?: boolean; // Whether the session is currently processing a request
   /** When true, session is waiting for user input — suppresses the "Thinking..." indicator */
   hasPendingInteractivePrompt?: boolean;
+  /**
+   * Optional: prompts main is waiting on, from the host's pending-prompt state.
+   * A question among them with no transcript row yet is drawn from this data
+   * so the form does not depend on the row having loaded (#2126).
+   */
+  pendingQuestionPrompts?: readonly PendingQuestionPrompt[];
+  /** Optional: an API retry the current turn is waiting on; replaces "Thinking..." (#1911). */
+  apiRetry?: ApiRetryInfo | null;
   messages: TranscriptViewMessage[];
   provider?: string;
   settings?: TranscriptSettings;
@@ -395,6 +397,10 @@ interface RichTranscriptViewProps {
   onOpenFile?: (filePath: string, location?: TranscriptFileLocation) => void;
   /** Optional: Navigate to a session by ID (for @@session reference links) */
   onOpenSession?: (sessionId: string) => void;
+  /** A fork's ancestors' rows, shown before `messages` (#2117). Display only. */
+  forkHistory?: TranscriptViewMessage[];
+  /** Stable; "Fork from here" on user messages, for providers that support it (#2117). */
+  onForkFromMessage?: (message: TranscriptViewMessage) => void;
   /** Optional: Callback to trigger /compact command */
   onCompact?: () => void | Promise<void>;
   /** Optional: Prompt additions for debugging (system prompt, user message, and attachments) */
@@ -403,7 +409,6 @@ interface RichTranscriptViewProps {
     userMessageAddition: string | null;
     attachments?: Array<{ type: string; filename: string; mimeType?: string; filepath?: string }>;
     timestamp: number;
-    messageIndex: number; // Index of user message this belongs to (for stable positioning)
   } | null;
   /** Optional: Current teammates/agents from session metadata, used to show status on spawn cards */
   currentTeammates?: Array<{ agentId: string; status: 'running' | 'completed' | 'errored' | 'idle' }>;
@@ -546,7 +551,12 @@ const getTranscriptMessageKey = (
 export const RichTranscriptView = React.forwardRef<
   { scrollToMessage: (index: number, toolCallId?: string) => void; scrollToTop: () => void },
   RichTranscriptViewProps
->(({ sessionId, sessionStatus, isProcessing, hasPendingInteractivePrompt, messages, provider, settings: propsSettings, onSettingsChange, showSettings, documentContext, workspacePath, renderEmptyExtra, hideEmptyHelp, readFile, onOpenFile, onOpenSession, onCompact, promptAdditions, currentTeammates, waitingForNoun, backgroundTasks, appStartTime, renderEmbeddedFile, canEmbedFile, loadToolCallDiffs, onSearchBarVisibilityChange, persistScrollState = true }, ref) => {
+>(({ sessionId, sessionStatus, isProcessing, hasPendingInteractivePrompt, pendingQuestionPrompts, apiRetry, messages: ownMessages, forkHistory, onForkFromMessage, provider, settings: propsSettings, onSettingsChange, showSettings, documentContext, workspacePath, renderEmptyExtra, hideEmptyHelp, readFile, onOpenFile, onOpenSession, onCompact, promptAdditions, currentTeammates, waitingForNoun, backgroundTasks, appStartTime, renderEmbeddedFile, canEmbedFile, loadToolCallDiffs, onSearchBarVisibilityChange, persistScrollState = true }, ref) => {
+  // A fork shows its ancestors' rows first; they are never part of `ownMessages` (#2117).
+  const messages = useMemo(
+    () => (forkHistory && forkHistory.length > 0 ? [...forkHistory, ...ownMessages] : ownMessages),
+    [forkHistory, ownMessages]
+  );
   const [collapsedMessages, setCollapsedMessages] = useState<Set<number>>(new Set());
   const [expandedTools, setExpandedTools] = useState<Set<string>>(new Set());
   const scrollButtonRef = useRef<HTMLDivElement>(null);
@@ -585,11 +595,17 @@ export const RichTranscriptView = React.forwardRef<
 
   const { pendingPermissionIndices, pendingPermissionsVisibleRef, showPermissionBanner, setShowPermissionBanner } =
     usePendingPermissionNavigation({ messages, sessionId, sessionStatus, isProcessing, currentTeammates, vlistRef });
-  const { pendingQuestions, jumpToQuestion } = usePendingQuestionNavigation({
+  const { pendingQuestions, jumpToNewestQuestion, hasQuestionToReveal } = usePendingQuestionNavigation({
     messages, sessionId, vlistRef, scrollContainerRef, ready: isScrollReady && isContainerVisible,
   });
-  const hasPendingQuestionsRef = useRef(false);
-  hasPendingQuestionsRef.current = pendingQuestions.length > 0;
+  // Following holds while a question waits above, except past the newest one
+  // when that question was already shown as the view pinned to the end (pane
+  // shown again, session returned to) or as it became the newest. A newer
+  // question or a jump to it holds again.
+  const newestQuestionId = newestPendingQuestion(pendingQuestions)?.id;
+  const newestQuestionIdRef = useRef(newestQuestionId);
+  newestQuestionIdRef.current = newestQuestionId;
+  const followPastQuestionIdRef = useRef<string | undefined>(undefined);
 
   const settings = propsSettings || defaultSettings;
   const previousRenderRef = useRef<{
@@ -635,7 +651,9 @@ export const RichTranscriptView = React.forwardRef<
   // Keep the end in view while following, except while the reader holds the
   // pointer here (scrollbar, selection, touch) or a question waits above.
   const followEnd = useCallback(() => {
-    if (hasPendingQuestionsRef.current || pointerHeldRef.current) return;
+    const questionWaits = newestQuestionIdRef.current !== undefined &&
+      newestQuestionIdRef.current !== followPastQuestionIdRef.current;
+    if (questionWaits || pointerHeldRef.current) return;
     if (shouldAutoScrollTranscript(getAtBottomState(), hasActiveTranscriptSelection(viewRootRef.current))) {
       scrollToEnd();
     }
@@ -851,26 +869,9 @@ export const RichTranscriptView = React.forwardRef<
       const label = runningTeammates.length === 1 ? singular : plural;
       return `Waiting for ${runningTeammates.length} ${label} to complete...`;
     }
+    if (apiRetry) return formatApiRetryText(apiRetry);
     return 'Thinking...';
-  }, [isProcessing, isWaitingForResponse, runningTeammates, sessionStatus, waitingForNoun, backgroundTasks]);
-
-  // Compute effective target index for prompt additions display
-  // Use the stored messageIndex if valid, otherwise find the last user message
-  const promptAdditionsTargetIndex = useMemo(() => {
-    if (!promptAdditions) return -1;
-    const storedIndex = promptAdditions.messageIndex;
-    // Check if stored index is valid and points to a user message
-    if (storedIndex >= 0 && storedIndex < messages.length && messages[storedIndex]?.type === 'user_message') {
-      return storedIndex;
-    }
-    // Fallback: find the last user message
-    for (let i = messages.length - 1; i >= 0; i--) {
-      if (messages[i].type === 'user_message') {
-        return i;
-      }
-    }
-    return -1;
-  }, [messages, promptAdditions]);
+  }, [isProcessing, isWaitingForResponse, runningTeammates, sessionStatus, waitingForNoun, backgroundTasks, apiRetry]);
 
   // Compute restart line position: find the first visible message after appStartTime
   // The red restart indicator line renders before this message, or at the bottom if all messages precede the restart
@@ -966,7 +967,9 @@ export const RichTranscriptView = React.forwardRef<
     // Rows measured after this pin are followed by the resize observer below.
     let frame: number;
     frame = requestAnimationFrame(() => {
-      if (pendingQuestions.length === 0) {
+      // A question not yet shown positions the list itself once ready.
+      if (!hasQuestionToReveal()) {
+        followPastQuestionIdRef.current = newestQuestionIdRef.current;
         setAtBottomState(true);
         scrollToEnd();
       }
@@ -976,6 +979,28 @@ export const RichTranscriptView = React.forwardRef<
     });
     return () => cancelAnimationFrame(frame);
   }, [sessionId, isContainerVisible]); // Re-run when session changes or container becomes visible
+
+  // Hosts that load messages after mounting (the mobile SessionView, remote
+  // session views) mount with none, so the pin above has nothing to pin and the
+  // list mounts at its top when they arrive. Then follow from the end past a
+  // question already shown, as the pin does; the follow below scrolls there.
+  // A question not yet shown keeps the jump the hook issued in this commit: its
+  // reveal frame has not run, so it still counts as one to reveal.
+  const hasMessages = messages.length > 0;
+  useEffect(() => {
+    if (!hasMessages || hasQuestionToReveal()) return;
+    followPastQuestionIdRef.current = newestQuestionIdRef.current;
+    setAtBottomState(true);
+  }, [hasMessages]); // On mount or while hidden, the pin above makes the same choice
+
+  // Nor does a question already shown hold the follow when it becomes the
+  // newest later: a returning replay can bring it in a later snapshot, and an
+  // abandoned card is left when the newer one closes. A new question still
+  // holds for its jump, which the hook issued in this commit and has not yet
+  // revealed. Whether to scroll stays with the follow's own checks.
+  useEffect(() => {
+    if (!hasQuestionToReveal()) followPastQuestionIdRef.current = newestQuestionId;
+  }, [newestQuestionId]);
 
   // Auto-scroll to bottom when messages change (if user was at bottom)
   useEffect(() => {
@@ -1103,6 +1128,7 @@ export const RichTranscriptView = React.forwardRef<
   const toolShared = useMemo<TranscriptToolShared>(
     () => ({
       sessionId,
+      provider,
       workspacePath,
       readFile,
       onOpenFile,
@@ -1112,7 +1138,7 @@ export const RichTranscriptView = React.forwardRef<
       loadToolCallDiffs,
       onToggleTool: toggleToolExpand,
     }),
-    [sessionId, workspacePath, readFile, onOpenFile, onOpenSession, renderEmbeddedFile, canEmbedFile, loadToolCallDiffs, toggleToolExpand]
+    [sessionId, provider, workspacePath, readFile, onOpenFile, onOpenSession, renderEmbeddedFile, canEmbedFile, loadToolCallDiffs, toggleToolExpand]
   );
 
   // Neighbour-derived row state in one pass. Unchanged infos keep their
@@ -1136,6 +1162,17 @@ export const RichTranscriptView = React.forwardRef<
     return next;
   }, [messages, settings.showToolCalls, expandedTools, supersededToolIndices, skippedQuestionIds, subagentContext, isWaitingForResponse, restartAfterIndex]);
 
+  // Forms for questions main is waiting on that no row widget is showing
+  // (#2126). Rendered in both the empty state and the message list.
+  const pendingQuestionFallback = pendingQuestionPrompts && pendingQuestionPrompts.length > 0 ? (
+    <PendingQuestionFallback
+      key="pending-question-fallback"
+      sessionId={sessionId}
+      prompts={pendingQuestionPrompts}
+      messages={messages}
+    />
+  ) : null;
+
   // Rendered message rows. Each row's outer div carries `data-message-index`
   // and registers its DOM node in `messageRefs` so imperative scroll and
   // selection helpers can find them.
@@ -1149,6 +1186,7 @@ export const RichTranscriptView = React.forwardRef<
       isCopied={copiedMessageIndex === index}
       showThinking={settings.showThinking}
       compactMode={settings.compactMode}
+      showMessageTime={settings.showMessageTimes === true}
       provider={provider}
       documentContext={documentContext}
       appStartTime={appStartTime}
@@ -1156,6 +1194,7 @@ export const RichTranscriptView = React.forwardRef<
       toolShared={toolShared}
       onToggleCollapse={toggleMessageCollapse}
       onCopy={copyTranscriptViewMessageContent}
+      onForkFromMessage={onForkFromMessage}
       registerMessageRef={registerMessageRef}
     />
   ));
@@ -1218,6 +1257,8 @@ export const RichTranscriptView = React.forwardRef<
           <div className={`rich-transcript-content mx-auto py-1 h-full ${settings.compactMode ? 'compact' : 'normal'}`}>
             {messages.length === 0 && !isWaitingForResponse ? (
               <div className="rich-transcript-empty flex flex-col items-center p-8 px-4 h-full max-w-4xl mx-auto">
+                {/* A question published before any message loaded still needs a form (#2126). */}
+                {pendingQuestionFallback && <div className="w-full">{pendingQuestionFallback}</div>}
 
                 {hideEmptyHelp ? (
                   <div className="rich-transcript-empty-extras-wrap flex-1 flex flex-col items-center justify-center w-full">
@@ -1301,6 +1342,8 @@ export const RichTranscriptView = React.forwardRef<
                     }}
                   >
                     {renderedMessages}
+                    {pendingQuestionFallback}
+                    {promptAdditions && <PromptAdditionsInline key="prompt-additions" {...promptAdditions} />}
                     {/* Restart indicator at bottom when all messages precede the restart (dev mode only) */}
                     {restartAtBottom && (
                       <div key="restart-bottom" className="flex items-center gap-3 my-2 px-3">
@@ -1367,7 +1410,10 @@ export const RichTranscriptView = React.forwardRef<
         {pendingQuestions.length > 0 && (
           <div className="rich-transcript-question-navigation shrink-0 flex justify-end border-t border-[var(--nim-border)] bg-[var(--nim-bg)] px-3 py-2">
             <button
-              onClick={() => jumpToQuestion(pendingQuestions[0])}
+              onClick={() => {
+                followPastQuestionIdRef.current = undefined;
+                jumpToNewestQuestion();
+              }}
               aria-label="Jump to question"
               className="rich-transcript-question-button flex items-center gap-1.5 px-3 py-1.5 bg-[var(--nim-primary)] text-[var(--nim-on-primary)] rounded-md text-xs font-medium cursor-pointer border-none hover:brightness-110"
             >

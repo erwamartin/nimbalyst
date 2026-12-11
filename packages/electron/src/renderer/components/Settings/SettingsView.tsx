@@ -1,9 +1,9 @@
+import { track } from '../../analytics/track';
 import { ProjectAppearancePanel } from './panels/ProjectAppearancePanel';
 import { SAVED_CREDENTIAL } from '../../../shared/providerCredentials';
 import { ProviderCredentialsPanel } from '../GlobalSettings/panels/ProviderCredentialsPanel';
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useAtom, useAtomValue, useSetAtom } from 'jotai';
-import { usePostHog } from 'posthog-js/react';
 import { MaterialSymbol } from '@nimbalyst/runtime';
 import { getExtensionLoader } from '@nimbalyst/runtime';
 import { store } from '@nimbalyst/runtime/store';
@@ -35,6 +35,7 @@ import { GrokBuildPanel } from '../GlobalSettings/panels/GrokBuildPanel';
 import { CursorAgentPanel } from '../GlobalSettings/panels/CursorAgentPanel';
 import { GeminiPanel } from '../GlobalSettings/panels/GeminiPanel';
 import { LMStudioPanel } from '../GlobalSettings/panels/LMStudioPanel';
+import { OpenAICompatiblePanel } from '../GlobalSettings/panels/OpenAICompatiblePanel';
 import { AdvancedPanel } from '../GlobalSettings/panels/AdvancedPanel';
 import { DatabasePanel } from '../GlobalSettings/panels/DatabasePanel';
 import { AgentFeaturesPanel } from './AgentFeaturesPanel';
@@ -67,12 +68,12 @@ import {
   type ProviderConfig,
   type AIModel,
 } from '../../store/atoms/appSettings';
+import { modelCatalogChangeAtom } from '../../store/atoms/modelCatalogAtoms';
 import { shouldShowDirectChatProviderSettings } from '../../utils/chatProviderVisibility';
 import { teamsConfiguredAtom } from '../../store/atoms/settingsDomains';
 import { dbActiveBackendAtom } from '../../store/atoms/dbMigration';
 import { omitModelsField } from '@nimbalyst/runtime/ai/server/utils/modelConfigUtils';
 import {
-  AccountDevicesSettingsPanel,
   AccountSettingsPanel,
   AccountSharedLinksSettingsPanel,
   MobileAppSettingsPanel,
@@ -81,6 +82,8 @@ import { ProjectSharingPanel, type ProjectSettingsTarget } from './panels/Projec
 import { ProjectAIProvidersPanel } from './panels/ProjectAIProvidersPanel';
 import { ProjectWorktreesPanel } from './panels/ProjectWorktreesPanel';
 import { fetchProviderModels } from './providerModelFetch';
+import type { ModelEffortDefaultsProps } from '../GlobalSettings/panels/AvailableModelsSection';
+import type { EffortLevel } from '@nimbalyst/runtime/ai/server/effortLevels';
 
 /**
  * Providers whose model catalog comes from their own CLI rather than from a
@@ -278,7 +281,6 @@ export function SettingsView({
   marketplaceInstallRequest = null,
   onMarketplaceInstallRequestHandled,
 }: SettingsViewProps) {
-  const posthog = usePostHog();
   const developerMode = useAtomValue(developerModeAtom);
   const teamsConfigured = useAtomValue(teamsConfiguredAtom);
   const pgliteActive = useAtomValue(dbActiveBackendAtom) === 'pglite';
@@ -458,6 +460,36 @@ export function SettingsView({
     loadSettings();
   }, []);
 
+  // #1895, D14: opening the Gemini page is one of the two actions that may
+  // start the Antigravity language server, so its models can be listed. While
+  // the page is open, a catalog change announced by main re-reads the list
+  // (without asking for a start again).
+  const modelCatalogChange = useAtomValue(modelCatalogChangeAtom);
+  const geminiPageOpen = scope === 'application' && selectedCategory === 'antigravity-gemini-agent';
+  useEffect(() => {
+    if (!geminiPageOpen) return;
+    void fetchProviderModels<Model>('antigravity-gemini-agent', {
+      background: true,
+      setLoading,
+      setAvailableModels,
+      getAllModels: () => window.electronAPI.aiGetAllModels({ startGeminiServer: true }),
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [geminiPageOpen]);
+  const seenCatalogChangeRef = useRef(modelCatalogChange);
+  useEffect(() => {
+    if (modelCatalogChange === seenCatalogChangeRef.current) return;
+    seenCatalogChangeRef.current = modelCatalogChange;
+    if (!geminiPageOpen || modelCatalogChange?.provider !== 'antigravity-gemini-agent') return;
+    void fetchProviderModels<Model>('antigravity-gemini-agent', {
+      background: true,
+      setLoading,
+      setAvailableModels,
+      getAllModels: () => window.electronAPI.aiGetAllModels(),
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [modelCatalogChange]);
+
   // Check if workspace has MCP servers (for indicator on Project tab when in global scope)
   useEffect(() => {
     const checkWorkspaceMcpServers = async () => {
@@ -544,7 +576,7 @@ export function SettingsView({
         }
       }
 
-      posthog?.capture('ai_provider_configured', {
+      track('ai_provider_configured', {
         provider,
         modelCount: CLI_CATALOG_PROVIDERS.has(provider) ? 0 : models.length,
         action: enabled ? 'enabled' : 'disabled'
@@ -711,7 +743,7 @@ export function SettingsView({
 
           if (enabled) {
             const modelName = modelId.includes(':') ? modelId.split(':')[1] : modelId;
-            posthog?.capture('ai_model_selected', {
+            track('ai_model_selected', {
               provider: selectedCategory,
               modelName
             });
@@ -843,6 +875,27 @@ export function SettingsView({
       },
     });
 
+    // Per-model default effort, stored on the provider's own settings entry
+    // next to `hiddenModels`. Global only: project overrides don't carry it,
+    // and the main process resolves pins from global settings.
+    const makeEffortProps = (providerId: string): ModelEffortDefaultsProps | undefined => {
+      if (scope === 'project') return undefined;
+      return {
+        effortDefaults: (providers[providerId]?.modelEffortDefaults ?? {}) as Record<string, EffortLevel>,
+        onEffortDefaultChange: (modelId: string, level: EffortLevel | null) => {
+          setProviders(prev => {
+            const { [modelId]: _removed, ...rest } = prev[providerId]?.modelEffortDefaults ?? {};
+            const next = level ? { ...rest, [modelId]: level } : rest;
+            return {
+              ...prev,
+              [providerId]: { ...prev[providerId], modelEffortDefaults: next },
+            };
+          });
+          debouncedSave();
+        },
+      };
+    };
+
     // Helper to wrap provider panels with override wrapper when in project scope
     const wrapWithOverride = (providerId: string, providerName: string, panel: React.ReactNode) => {
       if (scope === 'project' && workspacePath) {
@@ -899,12 +952,14 @@ export function SettingsView({
           <ClaudeCodePanel
             {...commonProps}
             {...makeVisibilityHandlers('claude-code')}
+            effort={makeEffortProps('claude-code')}
             cli={{
               config: providers['claude-code-cli'] || { enabled: false, testStatus: 'idle' },
               availableModels: availableModels['claude-code-cli'] || [],
               loading: loading['claude-code-cli'] || false,
               onToggle: (enabled: boolean) => handleProviderToggle('claude-code-cli', enabled),
               ...makeVisibilityHandlers('claude-code-cli'),
+              effort: makeEffortProps('claude-code-cli'),
             }}
             scope={scope === 'project' ? 'project' : 'user'}
             workspacePath={scope === 'project' ? workspacePath ?? undefined : undefined}
@@ -913,7 +968,15 @@ export function SettingsView({
       case 'openai':
         return wrapWithOverride('openai', 'OpenAI', <OpenAIPanel {...commonProps} />);
       case 'openai-codex':
-        return wrapWithOverride('openai-codex', 'OpenAI Codex', <OpenAICodexPanel {...commonProps} />);
+        return wrapWithOverride(
+          'openai-codex',
+          'OpenAI Codex',
+          <OpenAICodexPanel
+            {...commonProps}
+            {...makeVisibilityHandlers('openai-codex')}
+            effort={makeEffortProps('openai-codex')}
+          />,
+        );
       case 'opencode':
         return wrapWithOverride(
           'opencode',
@@ -942,10 +1005,23 @@ export function SettingsView({
         return wrapWithOverride(
           'antigravity-gemini-agent',
           'Gemini',
-          <GeminiPanel config={commonProps.config} onToggle={commonProps.onToggle} />,
+          <GeminiPanel
+            config={commonProps.config}
+            onToggle={commonProps.onToggle}
+            availableModels={commonProps.availableModels}
+            loading={commonProps.loading}
+            {...makeVisibilityHandlers('antigravity-gemini-agent')}
+            effort={makeEffortProps('antigravity-gemini-agent')}
+          />,
         );
       case 'lmstudio':
         return wrapWithOverride('lmstudio', 'LM Studio', <LMStudioPanel {...commonProps} />);
+      case 'openai-compatible':
+        return wrapWithOverride(
+          'openai-compatible',
+          'OpenAI-compatible',
+          <OpenAICompatiblePanel config={commonProps.config} onToggle={commonProps.onToggle} />,
+        );
       case 'advanced':
         // AdvancedPanel is self-contained - uses Jotai atoms and IPC directly
         return <AdvancedPanel />;
@@ -1020,13 +1096,13 @@ export function SettingsView({
         return <AccountSettingsPanel />;
       // 'sync' is the mobile tips' deep link: they want pairing and the
       // prevent-sleep control, which both live in the Mobile App panel.
+      // Devices merged into Mobile App; the old ids still land there.
       case 'account-mobile':
       case 'personal-mobile':
       case 'sync':
-        return <MobileAppSettingsPanel />;
       case 'account-devices':
       case 'personal-devices':
-        return <AccountDevicesSettingsPanel />;
+        return <MobileAppSettingsPanel workspacePath={workspacePath} />;
       case 'account-shared-links':
       case 'personal-shared-links':
       case 'shared-links':
@@ -1182,7 +1258,7 @@ export function SettingsView({
             {scope === 'application'
               ? 'These settings apply to all projects'
               : scope === 'account'
-                ? 'Accounts, personal sync, devices, and shared links'
+                ? 'Accounts, mobile app, and shared links'
                 : `Settings for ${panelWorkspaceName || 'this project'}`}
           </span>
         </div>

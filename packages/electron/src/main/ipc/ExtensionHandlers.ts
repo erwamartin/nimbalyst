@@ -46,7 +46,7 @@ import {
   stopExtensionBackendModules,
   getDefaultBackendModuleLifecycleDeps,
 } from '../extensions/backendModuleLifecycle';
-import { validateBackendModules } from '@nimbalyst/extension-sdk';
+import { validateBackendModules } from '@nimbalyst/extension-sdk/electronMain';
 import { ModelIdentifier } from '@nimbalyst/runtime/ai/server/types';
 import type { ReleaseChannel } from '../utils/store';
 import { buildExtensionFindFilesPlan } from './extensionFindFilesPlan';
@@ -312,6 +312,8 @@ export interface ResolvedExtensionBackendModules {
   agentProviderModuleIds: string[];
   /** Manifest `requiresDeveloperMode`: the modules run only while Developer Mode is on. */
   requiresDeveloperMode?: boolean;
+  /** Manifest `defaultEnabled: false`: off until the user turns it on. Absent means on. */
+  defaultEnabled?: boolean;
 }
 
 /**
@@ -383,6 +385,7 @@ export async function listExtensionBackendModules(): Promise<ResolvedExtensionBa
           modules,
           agentProviderModuleIds,
           ...(manifest.requiresDeveloperMode === true ? { requiresDeveloperMode: true } : {}),
+          ...(manifest.defaultEnabled === false ? { defaultEnabled: false } : {}),
         });
       } catch {
         // Skip directories without a valid manifest

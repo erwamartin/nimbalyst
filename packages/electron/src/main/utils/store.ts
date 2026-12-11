@@ -8,8 +8,9 @@ import { execSync } from 'child_process';
 import { existsSync } from 'fs';
 import * as path from 'path';
 import { RecentItem, SessionState, SessionWindow } from '../types';
+import type { UpdateInstallAttempt } from '../services/updateInstallAttempt';
 import { logger } from './logger';
-import { type EffortLevel, type ThinkingMode, parseEffortLevel, parseThinkingMode } from '@nimbalyst/runtime/ai/server/effortLevels';
+import { type EffortDefaults, type EffortLevel, type ThinkingMode, collectModelEffortDefaults, parseEffortLevel, parseThinkingMode, resolveDefaultEffortForModel } from '@nimbalyst/runtime/ai/server/effortLevels';
 import {
   clampIslandPanelSize,
   type FleetStatusStyle,
@@ -118,6 +119,10 @@ export type TrayStripStyle = FleetStatusStyle;
 
 interface AppStoreSchema {
   mobileSettingsVersion?: number;
+  /** When OpenCode text began syncing as one row per part; see services/sync/openCodeTextCoalescing.ts. */
+  openCodeTextCoalescingSince?: number;
+  /** Sessions with OpenCode text still unsent, and the row time it starts after. */
+  openCodeHeldText?: Record<string, number>;
   /** Withheld transcripts still owed to personal sync; see services/sync/transcriptBackfill.ts. */
   transcriptBackfill?: { projects?: string[]; sessions?: string[] };
   theme: AppTheme;
@@ -175,12 +180,17 @@ interface AppStoreSchema {
   // written as a side effect of changing the selector, so the choice sticks
   // across new sessions.
   defaultEffortLevel?: EffortLevel;
+  // Effort last chosen per model id (provider-qualified). A session with no
+  // explicit effort uses its model's pinned default, then this, then
+  // `defaultEffortLevel`.
+  lastEffortByModel?: Record<string, EffortLevel>;
   defaultThinkingMode?: ThinkingMode;
   // Default GitHub CLI account login for PR review. A per-project
   // override lives on WorkspaceState.prReviewGhAccountOverride.
   prReviewDefaultGhAccount?: string;
   // Analytics
   analyticsEnabled?: boolean;
+  analyticsProvider?: 'posthog' | 'both' | 'usercurrent';
   // User onboarding
   userRole?: string; // The user's selected role (or 'skipped' if permanently dismissed)
   userEmail?: string; // Optional email provided during onboarding
@@ -285,6 +295,9 @@ interface AppStoreSchema {
   updateDismissedVersion?: string;
   updateDismissedAt?: number;
   notifyAboutUpstreamUpdates?: boolean;
+  // Last hand-off of a downloaded update to the installer, kept until a launch
+  // on a different version confirms it took. See services/updateInstallAttempt.ts.
+  updateInstallAttempt?: UpdateInstallAttempt;
   // Voice Mode settings
   voiceMode?: {
     enabled: boolean; // Master toggle for voice mode feature
@@ -2179,6 +2192,49 @@ export function setDefaultEffortLevel(level: EffortLevel): void {
   getAppStore().set('defaultEffortLevel', level);
 }
 
+/** Effort last chosen per model id. Invalid stored entries are dropped. */
+export function getLastEffortByModel(): Record<string, EffortLevel> {
+  const stored = getAppStore().get('lastEffortByModel');
+  const result: Record<string, EffortLevel> = {};
+  if (!stored || typeof stored !== 'object') return result;
+  for (const [modelId, level] of Object.entries(stored)) {
+    if (typeof level === 'string' && parseEffortLevel(level) === level) result[modelId] = level;
+  }
+  return result;
+}
+
+/**
+ * Record the user choosing `level` in an effort selector. It becomes the
+ * effort last used with `modelId` and with any model.
+ */
+export function recordEffortChoice(level: EffortLevel, modelId?: string | null): void {
+  setDefaultEffortLevel(level);
+  if (!modelId) return;
+  getAppStore().set('lastEffortByModel', { ...getLastEffortByModel(), [modelId]: level });
+}
+
+/**
+ * Every source a session with no explicit effort draws from: each provider's
+ * pinned per-model defaults (ai-settings), the per-model last-used efforts,
+ * and the global last-used effort.
+ */
+export function getEffortDefaults(): EffortDefaults {
+  return {
+    pinned: collectModelEffortDefaults(getAiSettingsStore().get('providerSettings')),
+    lastByModel: getLastEffortByModel(),
+    globalLast: getDefaultEffortLevel(),
+  };
+}
+
+/**
+ * The effort a session on `modelId` uses when it has no explicit effort. A
+ * bare model id is qualified with `provider` so it matches the settings keys.
+ */
+export function getDefaultEffortLevelForModel(modelId: string | null | undefined, provider?: string | null): EffortLevel | undefined {
+  const qualified = modelId && provider && !modelId.includes(':') ? `${provider}:${modelId}` : modelId;
+  return resolveDefaultEffortForModel(qualified, getEffortDefaults());
+}
+
 // Default extended-thinking mode for new sessions (GitHub #1034)
 export function getDefaultThinkingMode(): ThinkingMode | undefined {
   const stored = getAppStore().get('defaultThinkingMode');
@@ -2191,6 +2247,11 @@ export function setDefaultThinkingMode(mode: ThinkingMode): void {
 }
 
 // Analytics Settings
+export type AnalyticsProvider = 'posthog' | 'both' | 'usercurrent';
+export function getAnalyticsProvider(): AnalyticsProvider {
+  return 'usercurrent';
+}
+
 export function isAnalyticsEnabled(): boolean {
   try {
     const enabled = getAppStore().get('analyticsEnabled', true); // Default to enabled
@@ -2252,6 +2313,9 @@ export interface SessionSyncConfig {
   // Prevent system sleep while sync is active (uses Electron powerSaveBlocker).
   // 'off' = no sleep prevention, 'always' = always prevent, 'pluggedIn' = only when on AC power.
   preventSleepMode?: 'off' | 'always' | 'pluggedIn';
+  // Install-wide: the Mobile App setup has made its one-time "select the
+  // current project" decision. Never cleared (see sync:preselect-mobile-project-once).
+  mobileProjectPreselectDone?: boolean;
 }
 
 // Stytch Auth Configuration (stored separately from session sync)
