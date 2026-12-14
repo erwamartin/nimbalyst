@@ -9,7 +9,6 @@ import { revealWorkstreamEditorAtom } from './store/atoms/agentFileViewer';
 
 import React, { Activity, useCallback, useEffect, useRef, useState, useMemo } from 'react';
 import { useAtomValue, useSetAtom } from 'jotai';
-import { usePostHog } from 'posthog-js/react';
 import { logger } from './utils/logger';
 import type { LexicalCommand } from '@nimbalyst/runtime';
 // aiChatBridge has been replaced by editorRegistry
@@ -57,6 +56,7 @@ import { errorNotificationService } from './services/ErrorNotificationService';
 // NOTE: Project-window UnifiedOnboarding is managed by DialogProvider.
 import { WorkspaceManagerOnboarding } from './components/WorkspaceManager/WorkspaceManagerOnboarding';
 import { AIUsageReport } from './components/AIUsageReport';
+import { YearInReview } from './components/YearInReview';
 import { DatabaseBrowser } from './components/DatabaseBrowser/DatabaseBrowser';
 import { DeveloperDashboard } from './components/DeveloperDashboard/DeveloperDashboard';
 import {
@@ -78,6 +78,12 @@ import {
   setSelectedWorkstreamAtom,
   initSessionList,
 } from './store/atoms/sessions';
+import { sessionTreeRootId } from './components/AgenticCoding/sessionTreeModel';
+import {
+  initAgentBrowserTabListeners,
+  parseAgentBrowserTabPath,
+  routeAgentBrowserTab,
+} from './utils/agentBrowserTab';
 import { dispatchCreateNewSession, openWorktreeSessionActionAtom } from './store/actions/sessionHistoryActions';
 import { openSessionInOwningProject } from './store/actions/sessionNotificationNavigation';
 import { NavigationGutter } from './components/NavigationGutter';
@@ -122,12 +128,14 @@ import { initAiCommandListeners } from './store/listeners/aiCommandListeners';
 import { initAppCommandListeners } from './store/listeners/appCommandListeners';
 import { initClaudeUsageListeners } from './store/listeners/claudeUsageListeners';
 import { initPromptSuggestionListeners } from './store/listeners/promptSuggestionListeners';
+import { initApiRetryListeners } from './store/listeners/apiRetryListeners';
 import { initClaudeCliTerminalListeners } from './store/listeners/claudeCliTerminalListeners';
 import { initWindowFocusListeners } from './store/listeners/windowFocusListeners';
 import { initRailProjectListeners } from './store/listeners/railProjectListeners';
 import { initProjectMoveListeners } from './store/listeners/projectMoveListeners';
 import { initCodexUsageListeners } from './store/listeners/codexUsageListeners';
 import { initGeminiUsageListeners } from './store/listeners/geminiUsageListeners';
+import { initModelCatalogListeners } from './store/listeners/modelCatalogListeners';
 import { initFileOpenListeners } from './store/listeners/fileOpenListeners';
 import { initFileChangeListeners } from './store/listeners/fileChangeListeners';
 import { initMcpListeners } from './store/listeners/mcpListeners';
@@ -435,14 +443,17 @@ export default function App() {
     const cleanupAppCommands = initAppCommandListeners();
     const cleanupClaude = initClaudeUsageListeners();
     const cleanupPromptSuggestion = initPromptSuggestionListeners();
+    const cleanupApiRetry = initApiRetryListeners();
     const cleanupClaudeCliTerminal = initClaudeCliTerminalListeners();
     const cleanupWindowFocus = initWindowFocusListeners();
     const cleanupRailProjects = initRailProjectListeners();
     const cleanupProjectMoves = initProjectMoveListeners();
     const cleanupCodex = initCodexUsageListeners();
     const cleanupGemini = initGeminiUsageListeners();
+    const cleanupModelCatalog = initModelCatalogListeners();
     const cleanupFileOpen = initFileOpenListeners();
     const cleanupFileChange = initFileChangeListeners();
+    const cleanupAgentBrowserTabs = initAgentBrowserTabListeners();
     const cleanupMcp = initMcpListeners();
     const cleanupMenuCommand = initMenuCommandListeners();
     const cleanupNotification = initNotificationListeners();
@@ -494,14 +505,17 @@ export default function App() {
       cleanupAppCommands?.();
       cleanupClaude?.();
       cleanupPromptSuggestion?.();
+      cleanupApiRetry?.();
       cleanupClaudeCliTerminal?.();
       cleanupWindowFocus?.();
       cleanupRailProjects?.();
       cleanupProjectMoves?.();
       cleanupCodex?.();
       cleanupGemini?.();
+      cleanupModelCatalog?.();
       cleanupFileOpen();
       cleanupFileChange?.();
+      cleanupAgentBrowserTabs();
       cleanupMcp?.();
       cleanupMenuCommand?.();
       cleanupNotification?.();
@@ -543,7 +557,6 @@ export default function App() {
   }, []);
 
   // PostHog for analytics
-  const posthog = usePostHog();
 
   // Track user activity for sync presence awareness
   useEffect(() => {
@@ -609,6 +622,15 @@ export default function App() {
       }
     }, []);
     return <AIUsageReport onClose={() => window.close()} />;
+  }
+
+  if (windowMode === 'year-in-review') {
+    React.useEffect(() => {
+      if (window.electronAPI) {
+        window.electronAPI.setTitle('Year in Review - Nimbalyst');
+      }
+    }, []);
+    return <YearInReview onClose={() => window.close()} />;
   }
 
   if (windowMode === 'database-browser') {
@@ -1726,6 +1748,31 @@ export default function App() {
     // CRITICAL: If workspacePath is null, something is very wrong
     if (!workspacePath) {
       console.error('[App.handleWorkspaceFileSelect] ERROR: workspacePath is null/undefined! Cannot open file.');
+      return;
+    }
+
+    // Agent-opened browser tabs (issue #1728) route to the calling agent's own
+    // workstream tab strip (when a session id is attached) or open in the
+    // background in Files without stealing the user's mode or active tab.
+    const agentBrowserTab = parseAgentBrowserTabPath(filePath);
+    if (agentBrowserTab) {
+      if (agentBrowserTab.agentSessionId) {
+        const registry = store.get(sessionRegistryAtom);
+        const workstreamId = registry.has(agentBrowserTab.agentSessionId)
+          ? sessionTreeRootId(agentBrowserTab.agentSessionId, registry)
+          : agentBrowserTab.agentSessionId;
+        // Main names the owning workstream and project; this is the fallback.
+        await routeAgentBrowserTab(filePath, workstreamId);
+        return;
+      }
+      if (agentBrowserTab.foreground) {
+        setActiveMode('files');
+      }
+      if (editorModeRef.current) {
+        await editorModeRef.current.selectFile(filePath, {
+          switchToTab: agentBrowserTab.foreground,
+        });
+      }
       return;
     }
 

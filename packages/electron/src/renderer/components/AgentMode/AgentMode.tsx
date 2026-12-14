@@ -59,6 +59,7 @@ import { initFileTreeListeners } from '../../store/listeners/fileTreeListeners';
 import { initSessionListListeners } from '../../store/listeners/sessionListListeners';
 import { initSessionTranscriptListeners } from '../../store/listeners/sessionTranscriptListeners';
 import { initTrayListeners, trayNewSessionRequestAtom } from '../../store/listeners/trayListeners';
+import { subscribeTabStepRequests } from '../../store/listeners/tabNavigationListeners';
 import { initDeepLinkListeners } from '../../store/listeners/deepLinkListeners';
 import {
   requestOpenSessionAtom,
@@ -502,6 +503,14 @@ export const AgentMode = forwardRef<AgentModeRef, AgentModeProps>(function Agent
     }
   }, [requestedSessionId, setRequestedSessionId, dispatchOpenSessionInTab]);
 
+  // View > Next Tab / Previous Tab. Editor and Collab mode register the same
+  // menu events through useTabNavigationShortcuts; Agent mode had none (#1671).
+  // The menu events arrive through one central listener (IPC_LISTENERS.md).
+  useEffect(() => {
+    if (!isActive) return;
+    return subscribeTabStepRequests((offset) => workstreamPanelRef.current?.stepTab(offset));
+  }, [isActive]);
+
   // Expose ref methods. All implementations dispatch to action atoms; the
   // setter identities returned by useSetAtom are stable, so the deps array
   // does not churn.
@@ -519,12 +528,8 @@ export const AgentMode = forwardRef<AgentModeRef, AgentModeProps>(function Agent
     reopenLastClosedSession: () => {
       // TODO: Implement closed session stack
     },
-    nextTab: () => {
-      // TODO: Implement tab navigation
-    },
-    previousTab: () => {
-      // TODO: Implement tab navigation
-    },
+    nextTab: () => workstreamPanelRef.current?.stepTab(1),
+    previousTab: () => workstreamPanelRef.current?.stepTab(-1),
     toggleRightPanel: () => {
       if (selectedWorkstreamId && !isSelectedMetaAgent) {
         toggleFilesSidebar(selectedWorkstreamId);

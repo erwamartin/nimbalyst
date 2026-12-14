@@ -4,6 +4,13 @@ import {
     type TrackerDeepLinkTarget,
     type TrackerDeepLinkView,
 } from '../shared/trackerDeepLinks';
+import {
+    OPEN_FILE_DEEP_LINK_HOST,
+    parseOpenFileDeepLink,
+    resolveOpenFileDeepLinkTarget,
+    type OpenFileDeepLinkTarget,
+} from './utils/openFileLinks';
+import { parseSessionDeepLink, planSessionDeepLinkOpen, SESSION_DEEP_LINK_HOST } from './utils/sessionDeepLinks';
 import { parseInviteDeepLink, type InviteDeepLinkTarget } from '../shared/inviteDeepLinks';
 import { safeHandle, safeOn } from './utils/ipcRegistry';
 import { installMicrophoneGate } from './mediaPermissionGate';
@@ -41,8 +48,14 @@ import { createWorkspaceManagerWindow, getWorkspaceManagerWindow, openOrFocusWor
 import { initializeApplicationWindowRecovery } from './window/ApplicationWindowRecovery';
 import { handleSecondInstance } from './window/secondInstanceActivation';
 import { createTeamManagementWindow, setupTeamManagementHandlers } from './window/TeamManagementWindow';
-import { setupTrayPanelHandlers } from './window/TrayPanelWindow';
-import { setupMenuBarIslandHandlers } from './window/MenuBarIslandWindow';
+import { hideTrayPanelWindow, isTrayPanelVisible, isTrayPanelWindow, setupTrayPanelHandlers } from './window/TrayPanelWindow';
+import {
+    isMenuBarIslandInteracting,
+    isMenuBarIslandVisible,
+    isMenuBarIslandWindow,
+    setupMenuBarIslandHandlers,
+    temporarilyHideMenuBarIslandForSpaceSwitch,
+} from './window/MenuBarIslandWindow';
 import { applyDockIcon } from './utils/dockIcon';
 import { showSplashScreen, closeSplashScreen } from './window/SplashScreen';
 import { registerFileHandlers } from './ipc/FileHandlers';
@@ -83,6 +96,7 @@ import { registerProjectSelectionHandlers } from './ipc/ProjectSelectionHandlers
 import { registerProjectAppearanceHandlers } from './ipc/ProjectAppearanceHandlers';
 import { registerMultiProjectRailHandlers } from './ipc/MultiProjectRailHandlers';
 import { registerUsageAnalyticsHandlers } from './ipc/UsageAnalyticsHandlers';
+import { registerYearInReviewHandlers } from './ipc/YearInReviewHandlers';
 import { registerWorktreeHandlers } from './ipc/WorktreeHandlers';
 import { registerPullRequestHandlers, stopPullRequestPollScheduler } from './ipc/PullRequestHandlers';
 import { registerGithubIssueHandlers } from './ipc/GithubIssueHandlers';
@@ -188,6 +202,7 @@ import { onWorkspaceUsageChanged } from './file/GitWatcherLifecycle';
 // as standalone HTTP servers; their tool dispatch + schemas are imported by the
 // unified httpServer instead. Nothing to start/shutdown from here.
 import { generateMcpAuthToken, getMcpAuthToken } from './mcp/mcpAuth';
+import { configureMcpRemoteGatewayEndpoint } from './services/mcpOAuth';
 import {
   registerNimAssetSchemeAsPrivileged,
   registerNimAssetProtocolHandler,
@@ -207,11 +222,13 @@ import {
 } from './protocols/collabAssetProtocol';
 import { SessionNamingService } from './services/SessionNamingService';
 import { SessionWakeupScheduler } from './services/SessionWakeupScheduler';
+import { createSessionWakeupExecutor } from './services/sessionWakeupExecutor';
 import { createSessionWakeup } from './services/sessionWakeupCreation';
 import { configureUsageLimitAutoResume } from './services/ai/usageLimitAutoResume';
 import { getSettingsService } from './services/SettingsService';
 import { getPendingSubmissionStore, getSessionWakeupsStore, repositoryManager } from './services/RepositoryManager';
 import { recoverPendingSubmissionsOnBoot } from './services/ai/pendingSubmissions';
+import { takeLateAnswersForRunningTurn } from './services/ai/requestUserInputOrphanedAnswer';
 import { ExtensionDevService } from './services/ExtensionDevService';
 import { MetaAgentService } from './services/MetaAgentService';
 import { notificationService } from './services/NotificationService';
@@ -228,6 +245,7 @@ import { claudeUsageService } from './services/ClaudeUsageService';
 import { registerCodexUsageHandlers } from './ipc/CodexUsageHandlers';
 import { codexUsageService } from './services/CodexUsageService';
 import { registerGeminiUsageHandlers } from './ipc/GeminiUsageHandlers';
+import { registerGeminiAuthHandlers } from './ipc/GeminiAuthHandlers';
 import { geminiUsageService } from './services/GeminiUsageService';
 import { codexAuthService } from './services/CodexAuthService';
 import { registerExtensionHandlers, getClaudePluginPaths, initializeExtensionFileTypes } from './ipc/ExtensionHandlers';
@@ -246,14 +264,15 @@ import {
   GrokBuildProvider,
   CursorAgentProvider,
   GeminiAntigravityProvider,
+  GeminiCodingAgentProvider,
   configureOpenCodeModelCatalog,
 } from '@nimbalyst/runtime/ai/server';
 import { configureMcpServers } from '@nimbalyst/runtime/ai/server';
 import { matchesAllowPattern } from '@nimbalyst/runtime/ai/server/permissions/toolPermissionHelpers';
 import { resolveCodexPreEditHookScriptPath } from './services/ai/codexPreEditHookPath';
-import {configureCodexShellTracking} from './services/ai/codexShellTrackingHost';
+import {configureCodexShellTracking, shellTrackingCoverage} from './services/ai/codexShellTrackingHost';
 import {configureClaudeShellTracking, registerClaudeShellSession, releaseClaudeShellSession} from './services/ai/claudeShellTrackingHost';
-import {setShellWindowLifecycle} from './services/ai/HooklessAgentFileWatcher';
+import {setShellWindowLifecycle, setWatcherLossReporter} from './services/ai/HooklessAgentFileWatcher';
 import { createGrokAskUserQuestionHandler } from './services/ai/grokAskUserQuestionHandler';
 import { executeGeminiTool } from './services/ai/geminiToolExecutor';
 import { sessionFileTracker } from './services/SessionFileTracker';
@@ -1107,6 +1126,23 @@ async function handleDeepLink(url: string): Promise<void> {
                 trackerLink.orgId,
                 trackerLink.view,
             );
+        } else if (parsed.host === SESSION_DEEP_LINK_HOST || parsed.pathname?.startsWith(`/${SESSION_DEEP_LINK_HOST}/`)) {
+            // nimbalyst://session/{sessionId}
+            const target = parseSessionDeepLink(url);
+            if (!target) {
+                logger.main.warn('[DeepLink] Invalid session link:', summarizeDeepLink(url));
+                return;
+            }
+            await openSessionFromDeepLink(target.sessionId);
+        } else if (parsed.host === OPEN_FILE_DEEP_LINK_HOST || parsed.pathname === `/${OPEN_FILE_DEEP_LINK_HOST}`) {
+            // Open a local file, optionally at a line:
+            // nimbalyst://open?path=/abs/file[&line=N]
+            const target = parseOpenFileDeepLink(url);
+            if (!target) {
+                logger.main.warn('[DeepLink] Invalid open-file link:', summarizeDeepLink(url));
+                return;
+            }
+            await openFileFromDeepLink(target);
         } else {
             logger.main.warn('[DeepLink] Unknown deep link:', summarizeDeepLink(url));
         }
@@ -1299,6 +1335,60 @@ async function openTrackerFromDeepLink(
     return true;
 }
 
+/**
+ * Open a local AI session in its project's window, with the same routing a
+ * session notification click uses (focus the project's window, or open the
+ * project and queue the selection). An id with no local session opens nothing:
+ * the frontmost project window shows its "could not be found" warning.
+ */
+async function openSessionFromDeepLink(sessionId: string): Promise<void> {
+    let session: { workspacePath?: string | null } | null = null;
+    try {
+        session = await AISessionsRepository.get(sessionId);
+    } catch (error) {
+        logger.main.warn('[DeepLink] Could not read session for link:', { sessionId, error });
+    }
+    const frontmost = getMostRecentlyFocusedWorkspaceWindow();
+    const frontmostWorkspacePath = frontmost && !frontmost.isDestroyed()
+        ? resolveActiveWorkspacePathForWindowId(getWindowIdForWindow(frontmost)) ?? null
+        : null;
+
+    const plan = planSessionDeepLinkOpen(sessionId, session, frontmostWorkspacePath);
+    if (plan.action === 'ignore') {
+        logger.main.warn('[DeepLink] Session link names no local session and no project window is open:', { sessionId });
+        return;
+    }
+    if (plan.action === 'not-found') {
+        logger.main.warn('[DeepLink] Session link names no local session:', { sessionId });
+    }
+    notificationService.navigateToSession({ sessionId: plan.sessionId, workspacePath: plan.workspacePath, sourceLabel: '' });
+}
+
+/**
+ * Deep-link twin of the OS open-file path. Stricter than
+ * openFileWithWorkspaceDetection's fallbacks: a link any web page can mint
+ * must not enroll new workspaces, land arbitrary files in the frontmost
+ * window, or make the filesystem contact another host. resolveOpenFileDeepLinkTarget
+ * admits only a regular file whose real path is inside a recent workspace,
+ * and refuses UNC and device paths before any filesystem call.
+ */
+async function openFileFromDeepLink(target: OpenFileDeepLinkTarget): Promise<boolean> {
+    const decision = resolveOpenFileDeepLinkTarget(target.path, {
+        platform: process.platform,
+        recentWorkspaces: getRecentItems('workspaces').map(item => item.path),
+        // The native call reports the case stored on disk, which the gate needs
+        // on case-insensitive macOS volumes. Elsewhere the two agree on case.
+        realpath: p => (process.platform === 'darwin' ? fs.realpathSync.native(p) : fs.realpathSync(p)),
+        isFile: p => fs.statSync(p).isFile(),
+    });
+    if (!decision.ok) {
+        logger.main.warn('[DeepLink] Open-file link refused:', { reason: decision.reason, path: target.path });
+        return false;
+    }
+    await openFileWithWorkspaceDetection(decision.filePath, target.line);
+    return true;
+}
+
 // Handle file open from OS (macOS). A second instance relays it instead (above).
 app.on('open-file', ownerOnly('open-file', (event, path) => {
     event.preventDefault();
@@ -1343,19 +1433,19 @@ function openLaunchTarget(target: LaunchTarget): boolean {
 }
 
 // Helper function to open a file with workspace detection
-async function openFileWithWorkspaceDetection(filePath: string): Promise<void> {
+async function openFileWithWorkspaceDetection(filePath: string, line?: number): Promise<void> {
     // Detect which workspace this file belongs to
     const workspacePath = detectFileWorkspace(filePath);
 
     // The window whose rail holds the project may be showing another rail
     // project; it switches to the file's project before the file opens. This
     // also covers a file that window already has open.
-    if (workspacePath && loadFileIntoWorkspaceWindow(workspacePath, filePath)) {
+    if (workspacePath && loadFileIntoWorkspaceWindow(workspacePath, filePath, line)) {
         return;
     }
 
     // Check if file is already open in a window
-    if (reloadIntoWindowWithFile(filePath)) {
+    if (reloadIntoWindowWithFile(filePath, line)) {
         return;
     }
 
@@ -1371,14 +1461,14 @@ async function openFileWithWorkspaceDetection(filePath: string): Promise<void> {
         updateTrackerSchemaWorkspace(workspacePath);
         // createWindow reveals the window itself — inactive while this runs
         // during launch, activating for a file opened later.
-        loadFileIntoWindow(workspaceWindow, filePath);
+        loadFileIntoWindow(workspaceWindow, filePath, undefined, line);
     } else {
         // File is not in a known workspace - open it in the frontmost workspace window as an external file
         logger.main.info(`File not in known workspace, opening as external file in frontmost window`);
 
         const frontmostWindow = getMostRecentlyFocusedWorkspaceWindow();
         if (frontmostWindow) {
-            await loadFileIntoWindow(frontmostWindow, filePath);
+            await loadFileIntoWindow(frontmostWindow, filePath, undefined, line);
         } else {
             // No workspace windows open - try to detect a project root and open it
             const suggestedWorkspace = suggestWorkspaceForFile(filePath);
@@ -1390,7 +1480,7 @@ async function openFileWithWorkspaceDetection(filePath: string): Promise<void> {
                     startupFrontmost: true,
                 });
                 updateTrackerSchemaWorkspace(suggestedWorkspace);
-                loadFileIntoWindow(newWindow, filePath);
+                loadFileIntoWindow(newWindow, filePath, undefined, line);
             } else {
                 // No project root detected - use the file's directory as workspace
                 const fileDir = path.dirname(filePath);
@@ -1401,7 +1491,7 @@ async function openFileWithWorkspaceDetection(filePath: string): Promise<void> {
                     startupFrontmost: true,
                 });
                 updateTrackerSchemaWorkspace(fileDir);
-                loadFileIntoWindow(newWindow, filePath);
+                loadFileIntoWindow(newWindow, filePath, undefined, line);
             }
         }
     }
@@ -1510,6 +1600,7 @@ BrowserWindow.prototype.focus = function(this: BrowserWindow) {
 // App ready handler. Electron emits ready even after an early app.quit(), so a
 // second instance must skip this explicitly (#1188).
 app.whenReady().then(ownerOnly('app initialisation', async () => {
+    analytics.init();
     workspaceBackendLifecycle.observeModuleStarts();
     checkpoint('app-ready');
 
@@ -1749,6 +1840,7 @@ app.whenReady().then(ownerOnly('app initialisation', async () => {
     registerSlashCommandHandlers();
     registerActionPromptHandlers();
     await registerUsageAnalyticsHandlers();
+    registerYearInReviewHandlers();
     registerAttachmentHandlers();
     registerProjectSelectionHandlers();
     registerMultiProjectRailHandlers();
@@ -1765,6 +1857,7 @@ app.whenReady().then(ownerOnly('app initialisation', async () => {
     registerCodexUsageHandlers();
     codexUsageService.initialize();
     registerGeminiUsageHandlers();
+    registerGeminiAuthHandlers();
     geminiUsageService.initialize();
     registerPermissionHandlers();
     registerGitStatusHandlers();
@@ -1906,9 +1999,9 @@ app.whenReady().then(ownerOnly('app initialisation', async () => {
         for (const [name, config] of Object.entries(allServers)) {
             if (isMCPServerEnabledForProvider(config as MCPServerConfig, MCP_PROVIDER_IDS.CLAUDE_AGENT)) {
                 // Claude Code speaks HTTP natively, so a server with no OAuth is
-                // passed through instead of being wrapped in npx mcp-remote.
-                // A server holding an mcp-remote token still gets the wrapper --
-                // the config alone cannot tell those two apart (NIM-2433).
+                // passed through instead of being routed through the gateway.
+                // A server Nimbalyst holds a credential for still goes through
+                // it -- the config alone cannot tell those two apart (NIM-2433).
                 const claudeHttp = await mcpConfigService.resolveMcpRemoteOptions(
                     config as MCPServerConfig,
                     { nativeHttpSupported: true }
@@ -1942,7 +2035,7 @@ app.whenReady().then(ownerOnly('app initialisation', async () => {
         for (const [name, config] of Object.entries(allServers)) {
             if (isMCPServerEnabledForProvider(config as MCPServerConfig, MCP_PROVIDER_IDS.CODEX)) {
                 // Codex speaks Streamable HTTP natively. Rewriting a server that is
-                // also present in ~/.codex/config.toml to an mcp-remote stdio entry
+                // also present in ~/.codex/config.toml to a stdio entry
                 // makes Codex deep-merge `command` with the persisted `url`, which
                 // is an invalid mixed-transport configuration.
                 const codexHttp = await mcpConfigService.resolveMcpRemoteOptions(
@@ -1959,7 +2052,7 @@ app.whenReady().then(ownerOnly('app initialisation', async () => {
                 }
                 enabledServers[name] = mcpConfigService.processServerConfigForRuntime(
                     config as MCPServerConfig,
-                    codexHttp
+                    { ...codexHttp, useMcpRemoteForNativeOAuth: true }
                 );
             }
         }
@@ -1984,7 +2077,9 @@ app.whenReady().then(ownerOnly('app initialisation', async () => {
                     logger.mcp.info(`[MCP] Skipping unauthorized OAuth server for Codex ACP: ${name}`);
                     continue;
                 }
-                enabledServers[name] = mcpConfigService.processServerConfigForRuntime(config as any);
+                enabledServers[name] = mcpConfigService.processServerConfigForRuntime(config as any, {
+                    useMcpRemoteForNativeOAuth: true,
+                });
             }
         }
         return enabledServers;
@@ -2040,7 +2135,9 @@ app.whenReady().then(ownerOnly('app initialisation', async () => {
                     logger.mcp.info(`[MCP] Skipping unauthorized OAuth server for Copilot: ${name}`);
                     continue;
                 }
-                enabledServers[name] = mcpConfigService.processServerConfigForRuntime(config as any);
+                enabledServers[name] = mcpConfigService.processServerConfigForRuntime(config as any, {
+                    useMcpRemoteForNativeOAuth: true,
+                });
             }
         }
         return enabledServers;
@@ -2106,7 +2203,7 @@ app.whenReady().then(ownerOnly('app initialisation', async () => {
         for (const [name, config] of Object.entries(allServers)) {
             if (isMCPServerEnabledForProvider(config as MCPServerConfig, MCP_PROVIDER_IDS.CLAUDE_AGENT)) {
                 // Same as the Agent path: the CLI speaks HTTP natively, but a
-                // server with a cached mcp-remote token still needs the wrapper.
+                // server Nimbalyst holds a credential for still needs the gateway.
                 const claudeHttp = await mcpConfigService.resolveMcpRemoteOptions(
                     config as MCPServerConfig,
                     { nativeHttpSupported: true }
@@ -2196,6 +2293,11 @@ app.whenReady().then(ownerOnly('app initialisation', async () => {
     // runtime package, which cannot import from main, so the executor is
     // injected rather than imported.
     GeminiAntigravityProvider.setToolExecutor(executeGeminiTool);
+    GeminiCodingAgentProvider.configureCli(
+      workspace => loadEnabledMcpServersFor(MCP_PROVIDER_IDS.GEMINI, 'Gemini', workspace),
+      () => getShellEnvironment(),
+      () => getEnhancedPath(),
+    );
     // The Antigravity language server enforces a supported-build floor against
     // --override_ide_version and rejects anything below it. Reading the value
     // from settings means a user hit by a vendor-side bump can raise it without
@@ -2344,6 +2446,16 @@ app.whenReady().then(ownerOnly('app initialisation', async () => {
     // the prompt cache. The provider resolves this once per session and freezes
     // it.
     ClaudeCodeProvider.setGitContextLoader((workspacePath: string) => getAgentGitContext(workspacePath));
+    // A widget answer queued while its turn runs reaches the turn at the next
+    // tool boundary instead of after the turn ends. Broadcast the claim like
+    // the CLI queue flush: there is no originating window, and the renderer
+    // filters by sessionId.
+    ClaudeCodeProvider.setLateAnswerLoader((sessionId: string) =>
+      takeLateAnswersForRunningTurn(sessionId, (promptId) => {
+        for (const win of BrowserWindow.getAllWindows()) {
+          if (!win.isDestroyed()) win.webContents.send('ai:promptClaimed', { sessionId, promptId });
+        }
+      }));
     // Document history for the agent tool hooks. The runtime used to import
     // HistoryManager by a relative path out of its own package, which dragged
     // the desktop app into every graph that touched session execution.
@@ -2391,6 +2503,7 @@ app.whenReady().then(ownerOnly('app initialisation', async () => {
     configureCodexShellTracking();
     configureClaudeShellTracking();
     setShellWindowLifecycle({ register: registerClaudeShellSession, release: releaseClaudeShellSession });
+    setWatcherLossReporter((sessionId) => shellTrackingCoverage.reportSession(sessionId, 'watcherLoss'));
     OpenAICodexProvider.setPreEditSidecarDirResolver((sessionId: string) => {
       if (!sessionId) return undefined;
       const safeId = sessionId.replace(/[^A-Za-z0-9_-]/g, '_');
@@ -2510,6 +2623,7 @@ app.whenReady().then(ownerOnly('app initialisation', async () => {
     // returns `cancelled` and Grok answers itself, which is the bug that
     // started this workstream.
     GrokBuildProvider.setAskUserQuestionHandler(createGrokAskUserQuestionHandler());
+    GeminiCodingAgentProvider.setAskUserQuestionHandler(createGrokAskUserQuestionHandler(undefined, 'antigravity-gemini-agent'));
 
     // Cursor's one-shot headless transport still gates the whole turn; Grok's
     // ACP transport uses the same trust check plus per-tool permission events.
@@ -2740,6 +2854,9 @@ app.whenReady().then(ownerOnly('app initialisation', async () => {
 
         // Store the actual port for providers to use
         (global as any).mcpServerPort = result.port;
+        // Remote MCP servers reach their credentials through the gateway on
+        // this same server (docs/MCP_OAUTH.md).
+        configureMcpRemoteGatewayEndpoint({ port: result.port, getToken: getMcpAuthToken });
 
         // MCP consolidation: all internal MCP-server enablement (port, per-ext
         // servers, tracker opt-out) goes through the shared registry once —
@@ -2853,24 +2970,17 @@ app.whenReady().then(ownerOnly('app initialisation', async () => {
         const scheduler = SessionWakeupScheduler.getInstance();
         scheduler.configure({
             store: getSessionWakeupsStore(),
-            executor: async ({ sessionId, workspacePath, prompt }) => {
-                if (!aiSvcRef) {
-                    return { triggered: false };
-                }
-                await aiSvcRef.queuePromptForSession(sessionId, prompt, undefined, {
-                  promptOrigin: 'wakeup_resume',
-                  promptProvenance: {
-                    actor: 'system',
-                    origin: 'automation',
-                  },
-                });
-                const outcome = await aiSvcRef.driveQueuedPrompts(sessionId, workspacePath, 'wakeup');
-                // A deferred outcome still counts as triggered: the queue driver
-                // owns the retry from here. Reporting false would send the row
-                // back to waiting-for-workspace, and re-firing this executor
-                // would queue a second copy of the same prompt (#962).
-                return { triggered: outcome.kind !== 'failed' };
-            },
+            executor: aiSvcRef
+                ? createSessionWakeupExecutor({
+                    queueWakeupPrompt: (sessionId, prompt) => aiSvcRef.queueWakeupPrompt(sessionId, prompt),
+                    stopQueuedPrompt: async (promptId) => {
+                        const { getQueuedPromptsStore } = await import('./services/RepositoryManager');
+                        const { QUEUED_PROMPT_STOPPED_MESSAGE } = await import('./services/PGLiteQueuedPromptsStore');
+                        await getQueuedPromptsStore().fail(promptId, QUEUED_PROMPT_STOPPED_MESSAGE);
+                    },
+                    drive: (sessionId, workspacePath) => aiSvcRef.driveQueuedPrompts(sessionId, workspacePath, 'wakeup'),
+                })
+                : async () => ({ triggered: false }),
             broadcastChanged: (row) => {
                 for (const window of BrowserWindow.getAllWindows()) {
                     if (!window.isDestroyed()) {
@@ -3282,6 +3392,13 @@ if (ownsAppLifecycle()) {
         getWorkspaceManagerWindow,
         createWorkspaceManagerWindow,
         wasWorkspaceManagerManuallyClosed,
+        isMenuBarIslandWindow,
+        isMenuBarIslandVisible,
+        isMenuBarIslandInteracting,
+        temporarilyHideMenuBarIsland: temporarilyHideMenuBarIslandForSpaceSwitch,
+        isTrayPanelWindow,
+        isTrayPanelVisible,
+        hideTrayPanelWindow,
     });
 }
 
@@ -3310,7 +3427,10 @@ const shutdownForRestart = createRestartShutdown({
         console.error('[QUIT] Error stopping extension command terminals for restart:', error);
     }),
     restartAborted: resumeBackendTerminalsAfterAbortedQuit,
-    flushPendingBackups: flushPendingCollabBackups,
+    flushPendingBackups: async () => {
+        await flushPendingCollabBackups();
+        await analytics.destroy();
+    },
     quit: () => {
         console.log('[QUIT] Session state saved for restart');
         app.quit();
@@ -3318,7 +3438,12 @@ const shutdownForRestart = createRestartShutdown({
 });
 // A second instance never booted the app, so it has nothing of its own to
 // clean up: this cleanup would back up and close the primary's database (#1188).
+let analyticsShutdownPending = false;
 app.on('before-quit', ownerOnly('quit cleanup', async (event) => {
+    if (analyticsShutdownPending) {
+        event.preventDefault();
+        return;
+    }
     if (migrationQuitDraining || migrationNeedsQuitDrain()) {
         event.preventDefault();
         if (!migrationQuitDraining) {
@@ -3441,8 +3566,9 @@ app.on('before-quit', ownerOnly('quit cleanup', async (event) => {
     let debugLog: string | null = null;
     let canWriteLogs = false;
 
-    // stop analytics
-    await analytics.destroy();
+    // Electron does not await before-quit listeners; repeated quits must also wait.
+    analyticsShutdownPending = true;
+    try { await analytics.destroy(); } finally { analyticsShutdownPending = false; }
 
     // Shutdown tray
     try {

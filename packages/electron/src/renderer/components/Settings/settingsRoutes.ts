@@ -21,6 +21,7 @@ export type ApplicationSettingsCategory =
   | 'cursor-agent'
   | 'antigravity-gemini-agent'
   | 'lmstudio'
+  | 'openai-compatible'
   | 'marketplace'
   | 'installed-extensions'
   | 'privileged-extensions'
@@ -36,7 +37,6 @@ export type ApplicationSettingsCategory =
 export type AccountSettingsCategory =
   | 'account'
   | 'account-mobile'
-  | 'account-devices'
   | 'account-shared-links';
 
 /** Old personal routes remain accepted only so persisted links can migrate. */
@@ -75,6 +75,8 @@ export type ExtensionSettingsRouteId = `ext:${string}`;
 
 export type LegacySettingsCategory =
   | PersonalSettingsCategory
+  // Devices merged into Mobile App; old links land there.
+  | 'account-devices'
   | OrganizationSettingsCategory
   | 'sync'
   | 'shared-links'
@@ -167,6 +169,7 @@ const builtinSettingsRouteDefinitions: readonly Omit<BuiltinSettingsRoute, 'sour
   { id: 'claude', scope: 'application', group: 'Chat Providers', label: 'Claude Chat', icon: 'chat', isAvailable: directChatProvidersVisible },
   { id: 'openai', scope: 'application', group: 'Chat Providers', label: 'OpenAI', icon: 'chat', isAvailable: directChatProvidersVisible },
   { id: 'lmstudio', scope: 'application', group: 'Chat Providers', label: 'LM Studio', icon: 'memory', isAvailable: directChatProvidersVisible },
+  { id: 'openai-compatible', scope: 'application', group: 'Chat Providers', label: 'OpenAI-compatible', icon: 'dns', isAvailable: directChatProvidersVisible },
   { id: 'marketplace', scope: 'application', group: 'Extensions', label: 'Marketplace', icon: 'storefront' },
   { id: 'installed-extensions', scope: 'application', group: 'Extensions', label: 'Installed', icon: 'extension' },
   { id: 'privileged-extensions', scope: 'application', group: 'Extensions', label: 'Privileged Capabilities', icon: 'shield_lock' },
@@ -176,7 +179,6 @@ const builtinSettingsRouteDefinitions: readonly Omit<BuiltinSettingsRoute, 'sour
 
   { id: 'account', scope: 'account', group: 'Account', label: 'Accounts', icon: 'account_circle' },
   { id: 'account-mobile', scope: 'account', group: 'Account', label: 'Mobile App', icon: 'smartphone' },
-  { id: 'account-devices', scope: 'account', group: 'Account', label: 'Devices', icon: 'devices' },
   { id: 'account-shared-links', scope: 'account', group: 'Account', label: 'Shared Links', icon: 'link' },
 
   { id: 'project-appearance', scope: 'project', group: 'Project', label: 'Appearance', icon: 'palette' },
@@ -288,15 +290,15 @@ export function normalizeSettingsDestination(link: LegacySettingsLink): Settings
   ) {
     // Old personal-* links land on the account route that now owns that section.
     const category: AccountSettingsCategory =
-      // 'sync' is the tips' deep link to pairing / prevent-sleep, both of which
-      // live in the Mobile App panel.
+      // 'sync' is the tips' deep link to pairing / prevent-sleep, and the
+      // Devices page merged into Mobile App, so all of them land there.
       legacyCategory === 'personal-mobile'
       || legacyCategory === 'account-mobile'
       || legacyCategory === 'sync'
+      || legacyCategory === 'personal-devices'
+      || legacyCategory === 'account-devices'
         ? 'account-mobile'
-        : legacyCategory === 'personal-devices' || legacyCategory === 'account-devices'
-          ? 'account-devices'
-          : legacyCategory === 'personal-shared-links'
+        : legacyCategory === 'personal-shared-links'
             || legacyCategory === 'shared-links'
             || legacyCategory === 'account-shared-links'
             ? 'account-shared-links'

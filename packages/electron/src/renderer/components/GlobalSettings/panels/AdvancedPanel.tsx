@@ -1,10 +1,11 @@
+import { track, setTraits } from '../../../analytics/track';
 import React, { useState, useEffect } from 'react';
 import { useAtom, useAtomValue, useSetAtom } from 'jotai';
-import { usePostHog } from 'posthog-js/react';
 import { MaterialSymbol } from '@nimbalyst/runtime/ui/icons/MaterialSymbol';
 import { SettingsToggle } from '../SettingsToggle';
 import { HelpTooltip } from '../../../help';
 import { requestConfirmation } from '../../../dialogs/requestConfirmation';
+import type { ChatSendKey } from '../../UnifiedAI/chatSendKey';
 import {
   advancedSettingsAtom,
   setAdvancedSettingsAtom,
@@ -34,6 +35,41 @@ import {
   restorePreviousProjectsAtom,
   allowUnlimitedProjectsAtom,
 } from '../../../store/atoms/openProjects';
+
+function PersonalUpdateSetting({ enabled }: { enabled: boolean }) {
+  const [checked, setChecked] = useState(enabled);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState(false);
+
+  async function setPreference(next: boolean) {
+    setSaving(true);
+    setError(false);
+    try {
+      await window.electronAPI.invoke('personal-updates:set', next);
+      setChecked(next);
+    } catch {
+      setError(true);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <>
+      <SettingsToggle
+        checked={checked}
+        disabled={saving}
+        onChange={setPreference}
+        name="Notify me about upstream releases"
+        description="Get a notification when a new stable Nimbalyst release is available. Updates to this personal build are installed from a DMG."
+      />
+      <p className="text-xs text-[var(--nim-text-muted)]">
+        Use Check for Updates in the app menu to open the upstream release notes anytime.
+      </p>
+      {error && <p role="alert" className="text-xs text-[var(--nim-error)]">Could not save the update preference.</p>}
+    </>
+  );
+}
 
 /** Reusable compact dropdown row */
 function DropdownRow({
@@ -138,7 +174,6 @@ function ShellCommandRow() {
 }
 
 export function AdvancedPanel() {
-  const posthog = usePostHog();
   // App-level advanced settings from Jotai atoms
   const [settings] = useAtom(advancedSettingsAtom);
   const [, updateSettings] = useAtom(setAdvancedSettingsAtom);
@@ -174,17 +209,24 @@ export function AdvancedPanel() {
     updateDeveloperSettings({ developerMode: enabled });
 
     // Track mode change in PostHog
-    if (posthog) {
-      posthog.capture('developer_mode_changed', {
-        developer_mode: enabled,
-        source: 'settings',
-        is_initial: false,
-      });
+    track('developer_mode_changed', {
+      developer_mode: enabled,
+      source: 'settings',
+      is_initial: false,
+    });
 
-      // Update person property
-      posthog.people.set({ developer_mode: enabled });
-    }
+    // Update person property
+    setTraits({ developer_mode: enabled });
   };
+
+  const [notifyAboutUpstream, setNotifyAboutUpstream] = useState<boolean | null>(null);
+  useEffect(() => {
+    let active = true;
+    window.electronAPI?.invoke?.('personal-updates:get').then((enabled: unknown) => {
+      if (active && typeof enabled === 'boolean') setNotifyAboutUpstream(enabled);
+    }).catch(() => {});
+    return () => { active = false; };
+  }, []);
 
   const {
     releaseChannel,
@@ -200,6 +242,7 @@ export function AdvancedPanel() {
     historyMaxAgeDays,
     historyMaxSnapshots,
     preferredTerminalShell,
+    chatSendKey,
   } = settings;
   const [showFeaturesMenu, setShowFeaturesMenu] = useState(false);
 
@@ -339,6 +382,7 @@ export function AdvancedPanel() {
             See which features are available based on your current mode settings.
           </p>
 
+
           {/* Developer Features */}
           <div className="mt-4 p-3 bg-nim-secondary rounded-md border border-nim">
             {/* "All Developer Features" master toggle */}
@@ -416,41 +460,47 @@ export function AdvancedPanel() {
       {/* ── Release Channel ── */}
       <div className="provider-panel-section py-4 mb-4 border-b border-[var(--nim-border)] last:border-b-0 last:mb-0 last:pb-0">
         <h4 className="provider-panel-section-title text-base font-semibold mb-3 text-[var(--nim-text)]">Release Channel</h4>
-        <p className="text-sm leading-relaxed text-[var(--nim-text-muted)] mb-4">
-          Choose which release stream Nimbalyst pulls auto-updates from. Switching channels keeps your installed version until a newer release is available. Installing an older version requires a manual download and install. Alpha and beta features are configured separately on each feature&apos;s settings page.
-        </p>
-
-        <div className="setting-item py-3">
-          <div className="setting-text flex flex-col gap-0.5">
-            <span className="setting-name text-sm font-medium text-[var(--nim-text)]">Update Channel</span>
-            <span className="setting-description text-xs leading-relaxed text-[var(--nim-text-muted)]">
-              <strong>Stable:</strong> Production-ready releases (recommended for most users).<br/>
-              <strong>Alpha:</strong> Frequent, rough developer releases. Expect bugs and breaking changes between updates.
-            </span>
-          </div>
-          <select
-            value={releaseChannel}
-            onChange={(e) => {
-              const newChannel = e.target.value as ReleaseChannel;
-              updateSettings({ releaseChannel: newChannel });
-              posthog?.capture('release_channel_changed', {
-                channel: newChannel,
-              });
-            }}
-            className="setting-select mt-2 w-full py-2 px-3 pr-9 rounded-md text-sm bg-[var(--nim-bg-secondary)] border border-[var(--nim-border)] text-[var(--nim-text)] outline-none appearance-none bg-[url('data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2212%22%20height%3D%2212%22%20viewBox%3D%220%200%2012%2012%22%3E%3Cpath%20fill%3D%22%236b7280%22%20d%3D%22M3%204.5L6%207.5L9%204.5%22%2F%3E%3C%2Fsvg%3E')] bg-no-repeat bg-[right_12px_center] focus:border-[var(--nim-primary)]"
-          >
-            <option value="stable">Stable</option>
-            <option value="alpha">Alpha (Developer Releases)</option>
-          </select>
-        </div>
-
-        {releaseChannel === 'alpha' && (
-          <div className="mt-3 flex items-start gap-2 p-3 rounded border border-[var(--nim-warning)]/30 bg-[var(--nim-warning)]/10">
-            <MaterialSymbol icon="warning" size={16} className="text-[var(--nim-warning)] shrink-0 mt-0.5" />
-            <p className="m-0 text-[13px] text-[var(--nim-text)] leading-snug">
-              The alpha channel ships rough developer releases that may be unstable or contain unfinished work. Switch back to Stable if you encounter problems.
+        {notifyAboutUpstream === null ? (
+          <>
+            <p className="text-sm leading-relaxed text-[var(--nim-text-muted)] mb-4">
+              Choose which release stream Nimbalyst pulls auto-updates from. Switching channels keeps your installed version until a newer release is available. Installing an older version requires a manual download and install. Alpha and beta features are configured separately on each feature&apos;s settings page.
             </p>
-          </div>
+
+            <div className="setting-item py-3">
+              <div className="setting-text flex flex-col gap-0.5">
+                <span className="setting-name text-sm font-medium text-[var(--nim-text)]">Update Channel</span>
+                <span className="setting-description text-xs leading-relaxed text-[var(--nim-text-muted)]">
+                  <strong>Stable:</strong> Production-ready releases (recommended for most users).<br/>
+                  <strong>Alpha:</strong> Frequent, rough developer releases. Expect bugs and breaking changes between updates.
+                </span>
+              </div>
+              <select
+                value={releaseChannel}
+                onChange={(e) => {
+                  const newChannel = e.target.value as ReleaseChannel;
+                  updateSettings({ releaseChannel: newChannel });
+                  track('release_channel_changed', {
+                    channel: newChannel,
+                  });
+                }}
+                className="setting-select mt-2 w-full py-2 px-3 pr-9 rounded-md text-sm bg-[var(--nim-bg-secondary)] border border-[var(--nim-border)] text-[var(--nim-text)] outline-none appearance-none bg-[url('data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2212%22%20height%3D%2212%22%20viewBox%3D%220%200%2012%2012%22%3E%3Cpath%20fill%3D%22%236b7280%22%20d%3D%22M3%204.5L6%207.5L9%204.5%22%2F%3E%3C%2Fsvg%3E')] bg-no-repeat bg-[right_12px_center] focus:border-[var(--nim-primary)]"
+              >
+                <option value="stable">Stable</option>
+                <option value="alpha">Alpha (Developer Releases)</option>
+              </select>
+            </div>
+
+            {releaseChannel === 'alpha' && (
+              <div className="mt-3 flex items-start gap-2 p-3 rounded border border-[var(--nim-warning)]/30 bg-[var(--nim-warning)]/10">
+                <MaterialSymbol icon="warning" size={16} className="text-[var(--nim-warning)] shrink-0 mt-0.5" />
+                <p className="m-0 text-[13px] text-[var(--nim-text)] leading-snug">
+                  The alpha channel ships rough developer releases that may be unstable or contain unfinished work. Switch back to Stable if you encounter problems.
+                </p>
+              </div>
+            )}
+          </>
+        ) : (
+          <PersonalUpdateSetting enabled={notifyAboutUpstream} />
         )}
       </div>
 
@@ -476,6 +526,17 @@ export function AdvancedPanel() {
           onChange={(checked) => updateSettings({ spellcheckEnabled: checked })}
           name="Spellcheck"
           description="Enable the system spellchecker in editors and text inputs."
+        />
+
+        <DropdownRow
+          value={chatSendKey}
+          onChange={(val) => updateSettings({ chatSendKey: val as ChatSendKey })}
+          name="Send AI Messages With"
+          description="Key that sends a message from the AI chat input. The other key inserts a new line."
+          options={[
+            { value: 'enter', label: 'Enter (Shift+Enter for new line)' },
+            { value: 'mod-enter', label: `${navigator.platform.startsWith('Mac') ? 'Cmd' : 'Ctrl'}+Enter (Enter for new line)` },
+          ]}
         />
 
         <SettingsToggle

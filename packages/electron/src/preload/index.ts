@@ -396,7 +396,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   createFile: (filePath: string, content: string) => ipcRenderer.invoke('create-file', filePath, content),
   createFolder: (folderPath: string) => ipcRenderer.invoke('create-folder', folderPath),
   switchWorkspaceFile: (filePath: string) => ipcRenderer.invoke('switch-workspace-file', filePath),
-  readFileContent: (filePath: string, options?: { binary?: boolean }) => ipcRenderer.invoke('read-file-content', filePath, options),
+  readFileContent: (filePath: string, options?: { binary?: boolean; skipVideoContent?: boolean }) => ipcRenderer.invoke('read-file-content', filePath, options),
 
   // File context menu operations
   renameFile: (oldPath: string, newName: string) => ipcRenderer.invoke('rename-file', oldPath, newName),
@@ -615,8 +615,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   aiSaveSettings: (settings: any) => ipcRenderer.invoke('ai:saveSettings', settings),
   aiTestConnection: (provider: string, workspacePath?: string) =>
     ipcRenderer.invoke('ai:testConnection', provider, workspacePath),
-  aiGetModels: () => ipcRenderer.invoke('ai:getModels'),
-  aiGetAllModels: () => ipcRenderer.invoke('ai:getAllModels'),
+  aiGetModels: (options?: { startGeminiServer?: boolean }) => ipcRenderer.invoke('ai:getModels', options),
+  aiGetAllModels: (options?: { startGeminiServer?: boolean }) => ipcRenderer.invoke('ai:getAllModels', options),
   aiClearModelCache: () => ipcRenderer.invoke('ai:clearModelCache'),
   aiRefreshSessionProvider: (sessionId: string) => ipcRenderer.invoke('ai:refreshSessionProvider', sessionId),
   openCodeModelCatalogGet: (
@@ -1716,12 +1716,15 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   // analytics
   analytics: {
+    rendererLoaded: () => ipcRenderer.send('analytics:renderer-loaded'),
+    track: (name: string, props?: Record<string, unknown>) => ipcRenderer.send('analytics:track', name, props),
+    setTraits: (set: Record<string, unknown>, setOnce?: Record<string, unknown>) => ipcRenderer.send('analytics:set-traits', set, setOnce),
+
     allowedToSendAnalytics: () => ipcRenderer.invoke('analytics:allowed'),
     getDistinctId: () => ipcRenderer.invoke('analytics:get-distinct-id'),
     getReleaseAttribution: () => ipcRenderer.invoke('analytics:get-release-attribution'),
     optIn: () => ipcRenderer.invoke('analytics:opt-in'),
     optOut: () => ipcRenderer.invoke('analytics:opt-out'),
-    setSessionId: (sessionId: string) => ipcRenderer.invoke('analytics:set-session-id', sessionId),
   },
 
   // Feature usage tracking (local UX decisions -- tips, walkthroughs, onboarding)

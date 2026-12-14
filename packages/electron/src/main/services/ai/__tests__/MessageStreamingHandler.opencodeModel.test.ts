@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
     isSessionActive: vi.fn(() => false),
     // No follow-up adopted the turn's query: the not-executing publish proceeds.
     getSessionState: vi.fn(() => undefined),
+    subscribe: vi.fn(() => () => {}),
   },
 }));
 
@@ -53,7 +54,7 @@ vi.mock("@nimbalyst/runtime/ai/server/utils/errorDetection", () => ({
 }));
 
 vi.mock("@nimbalyst/runtime/ai/server/effortLevels", () => ({
-  resolveEffortLevel: vi.fn(() => undefined),
+  resolveSessionEffortLevel: vi.fn(() => undefined),
   resolveThinkingMode: vi.fn(() => undefined),
 }));
 
@@ -187,6 +188,7 @@ vi.mock("../wikiSkillAvailability", () => ({ isWikiSkillAvailable: () => false }
 
 vi.mock("../../../utils/store", () => ({
   getDefaultEffortLevel: vi.fn(() => undefined),
+  getDefaultEffortLevelForModel: vi.fn(() => undefined),
   getDefaultThinkingMode: vi.fn(() => undefined),
   getAppSetting: vi.fn(() => undefined),
   shouldShowCommunityPopup: vi.fn(() => false),

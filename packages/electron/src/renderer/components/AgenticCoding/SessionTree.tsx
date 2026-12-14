@@ -1,5 +1,5 @@
 import React, { useMemo } from 'react';
-import { atom, useAtom, useAtomValue, type Getter } from 'jotai';
+import { atom, useAtom, useAtomValue, useStore, type Getter } from 'jotai';
 import { MaterialSymbol } from '@nimbalyst/runtime/ui/icons/MaterialSymbol';
 import {
   sessionRegistryAtom,
@@ -13,6 +13,8 @@ import { workspaceSessionTurnActivityAtom } from '../../store/atoms/sessionActiv
 import { workstreamStateAtom } from '../../store/atoms/workstreamState';
 import { compactRowsAtom } from '../../store/atoms/agentMode';
 import { SessionListItem } from './SessionListItem';
+import { manualSessionOrderAtom, sortOrderAtom } from '../../store/atoms/agentMode';
+import { manualOrderRanks } from './sessionHistoryOrder';
 import { buildSessionTree, isWorkstreamContainer, mergedTreeHeader, treeIndent, type SessionTreeNode } from './sessionTreeModel';
 
 export interface SessionTreeProps {
@@ -41,8 +43,17 @@ export interface VisibleSessionTreeRow {
   pinSession?: SessionMeta;
 }
 
-/** Explicit toggle wins; otherwise a node opens while any member needs attention or is active. */
-function readTreeExpanded(get: Getter, node: { id: string; ids: readonly string[] }, activeSessionId: string | null): boolean {
+/**
+ * Title search opens the ancestors of nested matches without writing the saved
+ * expansion. A chevron click during search flips only this entry, so clearing the
+ * query restores each tree as the user left it.
+ */
+export const sessionTreeSearchExpandAtom = atom<ReadonlyMap<string, boolean>>(new Map());
+
+/** Search reveal wins, then the explicit toggle; otherwise a node opens while any member needs attention or is active. */
+export function readTreeExpanded(get: Getter, node: { id: string; ids: readonly string[] }, activeSessionId: string | null): boolean {
+  const searchOverride = get(sessionTreeSearchExpandAtom).get(node.id);
+  if (searchOverride !== undefined) return searchOverride;
   const explicit = get(workstreamStateAtom(node.id)).treeExpanded;
   if (explicit !== undefined && explicit !== null) return explicit;
   return node.ids.some(
@@ -66,6 +77,9 @@ export function useVisibleSessionTreeRows(
 ): Map<string, VisibleSessionTreeRow[]> {
   const registry = useAtomValue(sessionRegistryAtom);
   const activity = useAtomValue(workspaceSessionTurnActivityAtom(projectPath));
+  const manual = useAtomValue(sortOrderAtom) === 'manual';
+  const manualOrder = useAtomValue(manualSessionOrderAtom);
+  const manualRanks = useMemo(() => (manual ? manualOrderRanks(manualOrder) : undefined), [manual, manualOrder]);
   const forests = useMemo(
     () =>
       trees.map(({ key, rows }) => ({
@@ -74,10 +88,11 @@ export function useVisibleSessionTreeRows(
           rows.map((row) => {
             const current = registry.get(row.id) ?? row;
             return { ...current, updatedAt: Math.max(current.updatedAt, activity.get(row.id) ?? 0) };
-          })
+          }),
+          manualRanks
         ),
       })),
-    [trees, registry, activity]
+    [trees, registry, activity, manualRanks]
   );
   // The atom must keep its identity across renders: useAtomValue re-subscribes and
   // re-renders on every new atom, so keying on object identity loops. Key on the
@@ -139,6 +154,7 @@ export function SessionTreeRow(props: SessionTreeRowHandlers & VisibleSessionTre
   const row = node.session;
   const pinSession = props.pinSession ?? row;
   const [, setState] = useAtom(workstreamStateAtom(row.id));
+  const store = useStore();
   const compact = useAtomValue(compactRowsAtom);
   const status = useAtomValue(
     useMemo(
@@ -197,7 +213,9 @@ export function SessionTreeRow(props: SessionTreeRowHandlers & VisibleSessionTre
         className={`session-tree-chevron shrink-0 flex items-center p-0 leading-none ${compact ? "" : "mt-1"}`}
         onClick={(e) => {
           e.stopPropagation();
-          setState({ treeExpanded: !expanded });
+          const overrides = store.get(sessionTreeSearchExpandAtom);
+          if (overrides.has(row.id)) store.set(sessionTreeSearchExpandAtom, new Map(overrides).set(row.id, !expanded));
+          else setState({ treeExpanded: !expanded });
         }}
       >
         <MaterialSymbol icon={expanded ? 'expand_more' : 'chevron_right'} size={14} />
@@ -205,7 +223,7 @@ export function SessionTreeRow(props: SessionTreeRowHandlers & VisibleSessionTre
     ) : (
       <span className="w-3.5 shrink-0" />
     )
-  ), [hasChildren, expanded, row.title, compact, setState]);
+  ), [hasChildren, expanded, row.id, row.title, compact, setState, store]);
   return (
     <div
       className="session-tree-row"
