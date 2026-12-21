@@ -1,6 +1,7 @@
 import React, { useCallback, useMemo, useState } from 'react';
 import { isStandaloneChildSessionUpdate, parseChildSessionUpdate } from '../utils/parseChildSessionUpdate';
 import type { TranscriptViewMessage } from '../../../ai/server/types';
+import { transcriptPromptSenderLabel } from '../../../ai/server/promptAttribution';
 import { isInteractiveWidgetTool } from '../../../ai/server/interactivePromptTools';
 import { MessageSegment } from './MessageSegment';
 import { MarkdownRenderer } from './MarkdownRenderer';
@@ -13,7 +14,7 @@ import {
   EDIT_TOOL_NAMES,
   TranscriptToolCard,
   getToolExpandId,
-  getTranscriptToolKey,
+  uniqueToolIds,
   type SubagentChildContext,
   type TranscriptToolShared,
 } from './TranscriptToolCard';
@@ -262,6 +263,7 @@ const getProviderDisplayName = (provider?: string): string => {
 export interface TranscriptToolEntry {
   message: TranscriptViewMessage;
   index: number;
+  toolId: string;
   isExpanded: boolean;
   superseded: boolean;
   skipped?: boolean;
@@ -321,6 +323,7 @@ const sameEntries = (
     if (
       x.message !== y.message ||
       x.index !== y.index ||
+      x.toolId !== y.toolId ||
       x.isExpanded !== y.isExpanded ||
       x.superseded !== y.superseded ||
       x.skipped !== y.skipped ||
@@ -368,13 +371,14 @@ export function computeTranscriptRowInfos(
     if (!isTool[i]) next = i;
   }
 
-  const makeEntry = (k: number): TranscriptToolEntry => {
+  const makeEntry = (k: number, toolId = getToolExpandId(messages[k], k)): TranscriptToolEntry => {
     const toolMsg = messages[k];
     const callId = toolMsg.toolCall?.providerToolCallId;
     return {
       message: toolMsg,
       index: k,
-      isExpanded: expandedTools.has(getToolExpandId(toolMsg, k)),
+      toolId,
+      isExpanded: expandedTools.has(toolId),
       superseded: supersededToolIndices.has(k),
       skipped: callId ? skippedQuestionIds.has(callId) : undefined,
       subagentContext: toolMsg.type === 'subagent' ? subagentContext : undefined,
@@ -390,8 +394,9 @@ export function computeTranscriptRowInfos(
     const message = messages[i];
     const prior = messages[prevNonToolIdx];
     const changedUserAuthor = message.type === 'user_message' && prior?.type === 'user_message'
-      && isStandaloneChildSessionUpdate(message.text ?? '', message.promptActor)
-        !== isStandaloneChildSessionUpdate(prior.text ?? '', prior.promptActor);
+      && (transcriptPromptSenderLabel(message) !== transcriptPromptSenderLabel(prior) ||
+        isStandaloneChildSessionUpdate(message.text ?? '', message.promptActor)
+          !== isStandaloneChildSessionUpdate(prior.text ?? '', prior.promptActor));
     const info: TranscriptRowInfo = {
       kind: 'message',
       isNewGroup: prevNonToolIdx < 0 || messages[prevNonToolIdx].type !== message.type || changedUserAuthor,
@@ -517,13 +522,16 @@ export function computeTranscriptRowInfos(
     info.showRestartLine = restartAfterIndex >= 0 && i === restartAfterIndex;
 
     if (isAssistant && toolRunStart >= 0) {
-      const entries: TranscriptToolEntry[] = [];
+      const indices: number[] = [];
       for (let k = toolRunStart; k < i; k++) {
         if (showToolCalls || isInteractiveWidgetTool(messages[k].toolCall?.toolName)) {
-          entries.push(makeEntry(k));
+          indices.push(k);
         }
       }
-      info.toolEntries = entries.length > 0 ? entries : null;
+      if (indices.length) {
+        const ids = uniqueToolIds(indices.map(k => getToolExpandId(messages[k], k)));
+        info.toolEntries = indices.map((k, i) => makeEntry(k, ids[i]));
+      }
     }
 
     // Elapsed time at the end of a completed assistant turn
@@ -597,9 +605,9 @@ export function inheritedRowSessionKey(ownerSessionId: string): string {
 function renderToolEntry(entry: TranscriptToolEntry, shared: TranscriptToolShared) {
   return (
     <TranscriptToolCard
-      key={getTranscriptToolKey(entry.message, entry.index, 0)}
+      key={`tool-0-${entry.toolId}`}
       toolMsg={entry.message}
-      toolIndex={entry.index}
+      toolId={entry.toolId}
       depth={0}
       isExpanded={entry.isExpanded}
       superseded={entry.superseded}
@@ -639,6 +647,7 @@ export const TranscriptMessageRow = React.memo(function TranscriptMessageRow({
     : toolShared, [toolShared, inheritedFrom]);
   const { sessionId, workspacePath, onOpenFile, onOpenSession } = rowShared;
   const isUser = message.type === 'user_message';
+  const sender = transcriptPromptSenderLabel(message);
   const childUpdate = useMemo(() => isUser
     ? parseChildSessionUpdate(message.text ?? '', message.promptActor)
     : null, [isUser, message.text, message.promptActor]);
@@ -747,7 +756,7 @@ export const TranscriptMessageRow = React.memo(function TranscriptMessageRow({
     <div
       data-message-index={index}
       ref={setRef}
-      className={`rich-transcript-message group rounded-md relative max-w-full overflow-x-hidden break-words mb-2 ${isUser ? 'user bg-[var(--nim-bg-secondary)]' : 'assistant bg-[var(--nim-bg)]'} ${compactMode ? 'compact p-2' : 'normal p-3'} ${!isNewGroup ? 'continuation -mt-1' : ''}`}
+      className={`rich-transcript-message group rounded-md relative max-w-full overflow-x-hidden break-words mb-2 ${isUser ? (sender ? 'extension-widget bg-[var(--nim-bg-secondary)]' : 'user bg-[var(--nim-bg-secondary)]') : 'assistant bg-[var(--nim-bg)]'} ${compactMode ? 'compact p-2' : 'normal p-3'} ${!isNewGroup ? 'continuation -mt-1' : ''}`}
     >
       {/* Restart indicator line (dev mode only) - rendered before the first message after restart */}
       {info.showRestartLine && (
@@ -761,16 +770,16 @@ export const TranscriptMessageRow = React.memo(function TranscriptMessageRow({
       )}
       {isNewGroup && (
         <div className="rich-transcript-message-header flex items-center gap-2 mb-1.5">
-          <div className={`rich-transcript-message-avatar w-7 h-7 rounded-full shrink-0 flex items-center justify-center ${isUser ? 'user' : 'assistant'}`}>
+          <div className={`rich-transcript-message-avatar w-7 h-7 rounded-full shrink-0 flex items-center justify-center ${sender ? 'extension-widget' : isUser ? 'user' : 'assistant'}`}>
             {isUser ? (
-              <MaterialSymbol icon={childUpdate?.kind === 'single' ? 'account_tree' : 'person'} size={18} />
+              <MaterialSymbol icon={sender ? 'extension' : childUpdate?.kind === 'single' ? 'account_tree' : 'person'} size={18} />
             ) : (
               <ProviderIcon provider={provider || 'claude-code'} size={18} />
             )}
           </div>
           <div className="rich-transcript-message-meta flex-1 flex items-baseline gap-2">
             <span className="rich-transcript-message-sender font-medium text-[var(--nim-text)] text-sm">
-              {childUpdate?.kind === 'single' ? 'Child session update' : isUser ? 'You' : getProviderDisplayName(provider)}
+              {sender ?? (childUpdate?.kind === 'single' ? 'Child session update' : isUser ? 'You' : getProviderDisplayName(provider))}
             </span>
             {isUser && message.mode === 'planning' && (
               <span

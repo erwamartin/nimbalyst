@@ -2,11 +2,13 @@ import type { BrowserWindow } from 'electron';
 import * as fs from 'fs';
 import { logger } from '../../utils/logger';
 import { getDefaultAIModel } from '../../utils/store';
-import { createWindow, findWindowByWorkspace } from '../../window/WindowManager';
+import { findWindowByWorkspace } from '../../window/WindowManager';
+import { openProjectWindow } from '../../window/EmptyWindow';
 import { getLocalHostDeviceId, isTargetedAtAnotherDevice, stampSessionHost } from './sessionHostAttribution';
 import type { SessionManager } from '@nimbalyst/runtime/ai/server';
 import { resolveProviderFromModel } from '@nimbalyst/runtime/ai/modelLabels';
 import { isKnownProviderId, offeredModelProviders } from '../sync/mobileOfferedModels';
+import { replaceDeprecatedSelection } from '@nimbalyst/runtime/ai/retiredProviders';
 import type { IndexPublishOutcome, SessionIndexData, SyncProvider } from '@nimbalyst/runtime/sync';
 
 /**
@@ -153,6 +155,15 @@ export function resolveMobileCreateModel(
   request: { provider?: string | null; model?: string | null },
   desktopDefaultModel: string | null | undefined,
 ): { provider: string; model: string } {
+  // A phone with an older model list, or an older default, may still name a deprecated provider.
+  const picked = pickMobileCreateModel(request, desktopDefaultModel);
+  return replaceDeprecatedSelection(picked.provider, picked.model);
+}
+
+function pickMobileCreateModel(
+  request: { provider?: string | null; model?: string | null },
+  desktopDefaultModel: string | null | undefined,
+): { provider: string; model: string } {
   const model = request.model || desktopDefaultModel || 'claude-code:opus-1m';
   const phoneProvider = isKnownProviderId(request.provider) ? request.provider : undefined;
   // With no model from the phone, its known provider choice still wins over
@@ -242,7 +253,7 @@ export function registerMobileCreateSessionHandler(
         // request.projectId should be a workspace path - check if it exists on disk
         if (fs.existsSync(request.projectId)) {
           logger.main.info('[MobileSync] Opening workspace for mobile session creation:', request.projectId);
-          const newWindow = createWindow(false, true, request.projectId);
+          const newWindow = openProjectWindow(request.projectId).window;
 
           // Wait for the window to finish loading
           await new Promise<void>((resolve) => {

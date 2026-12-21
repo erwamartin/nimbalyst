@@ -47,7 +47,8 @@ import { flushNextClaudeCliQueuedPromptForSession } from './claudeCliQueueFlushS
 import { logger } from '../../utils/logger';
 import { getSettingsService } from '../SettingsService';
 import { subscribeProviderSettingsInvalidation } from './providerSettingsCacheInvalidation';
-import { findWindowByWorkspace, createWindow, isAppQuitting } from '../../window/WindowManager';
+import { findWindowByWorkspace, isAppQuitting } from '../../window/WindowManager';
+import { openProjectWindow } from '../../window/EmptyWindow';
 import {AnalyticsService} from "../analytics/AnalyticsService.ts";
 import {
   getAIProviderOverrides,
@@ -105,6 +106,7 @@ import { isCommitProposalInFlight } from '@nimbalyst/runtime/ai/server/commitPro
 import { deferInterruptDuringCommit, deferUserSendNowDuringCommit } from './commitInterruptDeferral';
 import { ensureClaudeCliSession } from './claudeCliLauncherSingleton';
 import { countReportParts, formatReportFollowUp } from './reportFolding';
+import { isDeprecatedProvider } from '@nimbalyst/runtime/ai/retiredProviders';
 import {
   resolveProviderWorkflowCatalog,
   type ProviderWorkflowCatalog,
@@ -137,8 +139,7 @@ const CROSS_SESSION_WORKFLOW_CATALOGS: Partial<
     skills: [],
   }),
   // agy's catalog includes the workspace's own skills, so it is cached and
-  // read per workspace. Only consulted for `agy/*` models (see
-  // resolveProviderWorkflowCatalog), never for the language-server models.
+  // read per workspace.
   'antigravity-gemini-agent': (workspacePath) => {
     const details = GeminiCodingAgentProvider.getCachedSlashCommandDetails(workspacePath);
     return {
@@ -388,7 +389,7 @@ export class AIService {
     findWindow: (workspacePath) => findWindowByWorkspace(workspacePath),
     isDestroyed: (window) => window.isDestroyed(),
     workspaceExists: (workspacePath) => fs.existsSync(workspacePath),
-    createWindow: (workspacePath) => createWindow(false, true, workspacePath),
+    createWindow: (workspacePath) => openProjectWindow(workspacePath).window,
     waitForLoad: (window) =>
       new Promise<void>((resolve) => {
         window.webContents.once('did-finish-load', () => resolve());
@@ -961,6 +962,8 @@ export class AIService {
    * Check if a provider is enabled for a workspace, considering project-level overrides.
    */
   private isProviderEnabledForWorkspace(provider: string, workspacePath?: string): boolean {
+    // A deprecated provider cannot be turned on, globally or per project.
+    if (isDeprecatedProvider(provider)) return false;
     const providerSettings = this.getSettingsStore().get('providerSettings', {}) as any;
 
     // Claude Code is enabled by default (undefined means enabled).
@@ -1074,6 +1077,7 @@ export class AIService {
             childSessionId: sessionId,
             source,
             settledChildErrored,
+            automaticChildReporting: () => getSettingsService().get('ai.childReportingMode') === 'automatic',
             getSession: (id) => AISessionsRepository.get(id),
             getSessionStatus: (id) => getSessionStateManager().getSessionState(id)?.status,
             requestQueueDrive: (id, path) => this.requestQueueDrive(id, path, 'meta-agent'),

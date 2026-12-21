@@ -1,6 +1,7 @@
 import { getAgentProviderRegistry } from '../../extensions/AgentProviderRegistry';
 import { isModelEnabled, resolveProviderEnabled, type ProviderEnablement } from './modelEnablementFilter';
 import { ModelRegistry } from '@nimbalyst/runtime/ai/server/ModelRegistry';
+import { withModelFamilies } from '@nimbalyst/runtime/ai/modelFamilies';
 import type { AIModel, AIProviderType } from '@nimbalyst/runtime/ai/server/types';
 
 /**
@@ -48,7 +49,8 @@ export function buildEnabledProviders(
     // required -- but they still need models/hiddenModels forwarded, or hiding a
     // model in Settings does nothing to the session picker (#1382).
     'openai-codex': { enabled: s['openai-codex']?.enabled === true, ...lists(s['openai-codex']) },
-    'openai-codex-acp': { enabled: s['openai-codex-acp']?.enabled === true, ...lists(s['openai-codex-acp']) },
+    // Deprecated: never offered, whatever the stored setting says. Sessions already on it keep running.
+    'openai-codex-acp': { enabled: false, ...lists(s['openai-codex-acp']) },
     'opencode': { enabled: s['opencode']?.enabled === true, ...lists(s['opencode']) },
     'copilot-cli': { enabled: s['copilot-cli']?.enabled === true, ...lists(s['copilot-cli']) },
     'grok-build': { enabled: resolveProviderEnabled('grok-build', s['grok-build']), ...lists(s['grok-build']) },
@@ -88,7 +90,7 @@ export async function listEnabledModels(options: {
 
   // The gate is a pure, unit-tested function so the claude-code family (SDK +
   // CLI) can't silently hide a shipped variant again (NIM-1486).
-  const models = allModels.filter(model =>
+  const models = withModelFamilies(allModels, model =>
     isModelEnabled(model, providers[model.provider as AIProviderType]),
   );
 
@@ -104,9 +106,10 @@ export async function listEnabledModels(options: {
     if (agentEntry.contribution.icon) {
       providerIcons[agentEntry.contributionId] = agentEntry.contribution.icon;
     }
-    for (const m of agentEntry.contribution.models ?? []) {
-      models.push({ id: m.id, name: m.name, provider: agentEntry.contributionId as AIProviderType });
-    }
+    const contributed = (agentEntry.contribution.models ?? []).map(m => ({
+      id: m.id, name: m.name, provider: agentEntry.contributionId as AIProviderType,
+    }));
+    models.push(...withModelFamilies(contributed, () => true));
   }
 
   return { models, providers, providerLabels, providerIcons };

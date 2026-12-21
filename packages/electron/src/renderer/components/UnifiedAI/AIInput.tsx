@@ -787,15 +787,19 @@ export const AIInput = forwardRef<AIInputRef, AIInputProps>(
         }
 
         // Debounce the expensive filtering operations
+        const controller = new AbortController();
         const timerId = setTimeout(() => {
           if (match.trigger === '@@' && workspacePath) {
             searchSessionMention({ workspacePath, query: match.query, excludeSessionId: sessionId });
           } else if (match.trigger === '@' && workspacePath && !remoteSession) {
-            searchFileMention({ workspacePath, query: match.query });
+            searchFileMention({ workspacePath, query: match.query, signal: controller.signal });
           }
         }, 150); // 150ms debounce - fast enough to feel instant, slow enough to skip intermediate keystrokes
 
-        return () => clearTimeout(timerId);
+        return () => {
+          clearTimeout(timerId);
+          controller.abort();
+        };
       } else {
         lastSlashValueRef.current = null;
         setTypeaheadMatch(null);
@@ -1553,6 +1557,7 @@ export const AIInput = forwardRef<AIInputRef, AIInputProps>(
         {/* Inline controls row - hidden in memory mode */}
         {!isMemoryMode && (onModeChange || onModelChange || readOnlyModel || workspacePath || (tokenUsage && provider === 'claude-code')) && (
           <AIInputControls
+            sessionId={remoteSession ? undefined : sessionId}
             onModeChange={onModeChange}
             provider={provider}
             mode={mode}

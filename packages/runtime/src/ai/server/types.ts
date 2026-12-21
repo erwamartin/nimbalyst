@@ -63,6 +63,8 @@ export interface DocumentContext {
 
   // Session context (populated by backend before sending to provider)
   sessionType?: SessionType;
+  /** Codex app-server override for this turn only. Absent inherits the thread setting. */
+  codexServiceTier?: 'default' | 'priority';
   hasBeenNamed?: boolean;  // Session already has a caller-assigned name; suppresses in-band self-naming
   permissionsPath?: string;  // Path for permission lookups (may differ from worktreePath)
   mcpConfigWorkspacePath?: string;  // Path for MCP config lookup (parent project for worktrees)
@@ -97,27 +99,54 @@ export interface DocumentContext {
   };
 }
 
-export type PromptActor = 'human' | 'agent' | 'system';
+export type PromptActor = 'human' | 'agent' | 'system' | 'extension' | 'mcp-app';
 
 export type PromptProvenanceOrigin =
   | 'composer'
   | 'session-orchestration'
   | 'child-session-update'
   | 'mobile'
-  | 'automation';
+  | 'automation'
+  | 'extension-widget'
+  | 'extension-panel'
+  | 'mcp-app';
 
 export type OrchestrationMessageKind = 'instruction' | 'report' | 'status' | 'question' | 'error';
 
-export interface PromptProvenance {
+export interface ExtensionWidgetPromptSource {
+  actor: 'extension';
+  origin: 'extension-widget';
+  extensionId: string;
+  toolCallId: string;
+}
+
+export interface ExtensionPanelPromptSource {
+  actor: 'extension';
+  origin: 'extension-panel';
+  extensionId: string;
+  panelId: string;
+}
+
+export interface McpAppPromptSource {
+  actor: 'mcp-app';
+  origin: 'mcp-app';
+  serverName: string;
+  toolCallId: string;
+}
+
+export type PromptProvenance = (
+  | { actor: Exclude<PromptActor, 'extension' | 'mcp-app'>; origin: Exclude<PromptProvenanceOrigin, 'extension-widget' | 'extension-panel' | 'mcp-app'> }
+  | ExtensionWidgetPromptSource
+  | ExtensionPanelPromptSource
+  | McpAppPromptSource
+) & {
   messageKind?: OrchestrationMessageKind;
-  actor: PromptActor;
-  origin: PromptProvenanceOrigin;
   originSessionId?: string;
   queuedPromptId?: string;
   originOrgId?: string;
   originConversationId?: string;
   originMessageId?: string;
-}
+};
 
 export interface AgentWakePromptOrigin {
   policyKey: string;
@@ -136,6 +165,8 @@ export interface ChatAttachment {
   type: 'image' | 'pdf' | 'document';
   thumbnail?: string;
   addedAt: number;
+  /** Set when prompt image retention removed this image's bytes from the session database. */
+  imageBytesRemovedAt?: string;
 }
 
 export interface ToolCall {
@@ -369,6 +400,8 @@ export function resolveClaudeCodeModelVariant(configuredModel: string | undefine
 }
 
 export interface AIModel {
+  /** Concrete selection behind a versionless picker entry, for review before launch. */
+  resolvedModelId?: string;
   id: string;           // e.g., 'gpt-4', 'claude-3-5-sonnet-20241022'
   name: string;         // e.g., 'GPT-4', 'Claude 3.5 Sonnet'
   provider: AIProviderType;
@@ -394,6 +427,8 @@ export interface AIModel {
    * effort selector then follows `effortLevels.ts`' static rules.
    */
   effortLevels?: EffortLevel[];
+  /** The active Codex transport and this model's catalog entry support Fast. */
+  supportsCodexFast?: boolean;
 }
 
 export interface AIModelCost {
@@ -657,6 +692,8 @@ export interface StreamChunk {
   usageLimitResetsAtMs?: number; // A usage limit blocked the turn; when it resets (epoch ms). Drives auto-resume.
   usageLimitType?: string; // The SDK's limit type for that block, e.g. 'five_hour'
   isCodexAuthRequired?: boolean; // True when a Codex app-server session was blocked because the user is not signed in to OpenAI
+  isAgyInstallRequired?: boolean; // True when a Gemini turn could not start because the Antigravity CLI (agy) is not installed
+  isAgyLoginRequired?: boolean; // True when agy refused a Gemini turn because the user is not signed in (`agy login`)
   isProcessCrash?: boolean; // True when the agent subprocess died from a native fault (#1361), so the turn must settle as errored despite the follow-up 'complete'
   isComplete?: boolean;
   config?: unknown; // For stream_edit_start

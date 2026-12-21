@@ -93,6 +93,7 @@ describe('per-model effort ceilings', () => {
     ['gpt-6-astra', 'ultra'],
     ['gpt-6.3-astra', 'ultra'],
     ['gpt-6.2-sol', 'ultra'],
+    ['gpt-6.3-astra', 'ultra'],
     ['gpt-6.2-astra', 'ultra'],
     ['gpt-6.1-sol', 'ultra'],
     ['gpt-6.1-terra', 'ultra'],
@@ -201,6 +202,17 @@ describe('effortDefaultsAfterChange', () => {
 });
 
 describe('levels a model catalog reports', () => {
+  it('applies discovered Codex levels to bare thread ids without changing direct API levels', () => {
+    const id = 'gpt-6.3-astra';
+    registerModelEffortLevels([{ id: `openai-codex:${id}`, effortLevels: ['low', 'high'] }]);
+    try {
+      expect(clampEffortLevel('max', id)).toBe('high');
+      expect(clampEffortLevel('ultra', `openai:${id}`)).toBe('max');
+    } finally {
+      resetModelEffortLevelsForTests();
+    }
+  });
+
   it('offers exactly the reported levels, clamps to them, and covers a legacy combined id of the family', () => {
     resetModelEffortLevelsForTests();
     const seen: number[] = [];

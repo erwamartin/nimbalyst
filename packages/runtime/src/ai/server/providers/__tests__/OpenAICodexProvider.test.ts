@@ -362,6 +362,38 @@ describe('OpenAICodexProvider', () => {
     expect(models.map((model) => model.id)).toContain('openai-codex:gpt-5.4-mini');
   });
 
+  it('only offers Fast for app-server models that advertise priority or legacy fast', () => {
+    const page = parseCodexModelListPage({ data: [
+      { model: 'available', serviceTiers: [null, { id: 'priority' }] },
+      { model: 'legacy', additionalSpeedTiers: ['fast'] },
+      { model: 'other', serviceTiers: [{ id: 'flex' }], additionalSpeedTiers: ['fast'] },
+      { model: 'unknown' },
+    ] });
+    const discover = () => OpenAICodexProvider.modelsFromCatalog(page.models);
+    expect(discover().filter(m => m.supportsCodexFast).map(m => m.id))
+      .toEqual(['openai-codex:available', 'openai-codex:legacy']);
+
+    OpenAICodexProvider.setCodexTransportResolver(() => 'sdk');
+    try {
+      expect(discover().some(m => m.supportsCodexFast)).toBe(false);
+    } finally {
+      OpenAICodexProvider.setCodexTransportResolver(null);
+    }
+  });
+
+  it('carries supported reasoning efforts from the wire to the picker', async () => {
+    const page = parseCodexModelListPage({ data: [{
+      model: 'gpt-6.3-astra',
+      supportedReasoningEfforts: [
+        { reasoningEffort: 'low' }, null, { reasoningEffort: 'ultra' }, { reasoningEffort: 'persistent' },
+      ],
+    }] });
+    const models = await OpenAICodexProvider.getModels(undefined, { listCatalogModels: async () => page.models });
+    expect(models[0]).toMatchObject({
+      id: 'openai-codex:gpt-6.3-astra', effortLevels: ['low', 'ultra'], contextWindow: 272000, maxTokens: 128000,
+    });
+  });
+
   it('parses model/list pages, preferring the runnable model id and skipping malformed entries', () => {
     expect(parseCodexModelListPage({
       data: [
@@ -1574,7 +1606,7 @@ describe('OpenAICodexProvider', () => {
     await provider.initialize({ apiKey: 'test-key', model: 'openai-codex:gpt-5' });
 
     // Turn 1.
-    for await (const _ of provider.sendMessage('first', undefined, 'session-reuse', [], process.cwd())) {
+    for await (const _ of provider.sendMessage('first', { codexServiceTier: 'priority' }, 'session-reuse', [], process.cwd())) {
       // drain
     }
     expect(createSession).toHaveBeenCalledTimes(1);
@@ -1594,6 +1626,8 @@ describe('OpenAICodexProvider', () => {
     const turn1Session = sendMessage.mock.calls[0][0];
     const turn2Session = sendMessage.mock.calls[1][0];
     expect(turn2Session).toBe(turn1Session);
+    expect(sendMessage.mock.calls[0][1]).toHaveProperty('serviceTierForTurn', 'priority');
+    expect(sendMessage.mock.calls[1][1]).not.toHaveProperty('serviceTierForTurn');
 
     // cleanupSession on the provider must release the cached protocol session
     // so the codex child process actually dies.

@@ -24,7 +24,6 @@ import { join } from 'path';
 import * as fs from 'fs';
 import { appendFileSync, existsSync, renameSync, unlinkSync, writeFileSync } from 'fs';
 import {
-    createWindow,
     documentServices,
     findWindowByWorkspace,
     getMostRecentlyFocusedWorkspaceWindow,
@@ -44,7 +43,9 @@ import {
     dispatchAppActionLink,
     type AppAction,
 } from './utils/appActionLinks';
-import { createWorkspaceManagerWindow, getWorkspaceManagerWindow, openOrFocusWorkspaceWindow, setupWorkspaceManagerHandlers, wasWorkspaceManagerManuallyClosed } from './window/WorkspaceManagerWindow.ts';
+import { createEmptyWindow, getEmptyWindow, openProjectWindow } from './window/EmptyWindow';
+import { setupStartPageHandlers } from './window/startPageHandlers';
+import { installWorkspaceBackgroundInit } from './window/workspaceBackgroundInit';
 import { initializeApplicationWindowRecovery } from './window/ApplicationWindowRecovery';
 import { handleSecondInstance } from './window/secondInstanceActivation';
 import { createTeamManagementWindow, setupTeamManagementHandlers } from './window/TeamManagementWindow';
@@ -124,13 +125,13 @@ import {
 } from './ipc/FeedbackRequestHandlers';
 import { registerOrgSettingsHandlers } from './ipc/OrgSettingsHandlers';
 import { registerWakeupHandlers } from './ipc/WakeupHandlers';
+import { registerRunSheetHandlers } from './ipc/RunSheetHandlers';
 import { registerBlitzHandlers } from './ipc/BlitzHandlers';
 import { registerProjectMigrationHandlers } from './ipc/ProjectMigrationHandlers';
 import { registerSuperLoopHandlers } from './ipc/SuperLoopHandlers';
 import { getSuperLoopService } from './services/SuperLoopService';
 import {
     type AppTheme,
-    dismissClaudeCodeWindowsWarning,
     dismissCommunityPopup,
     dismissDiscordInvitation,
     getCompletedSessionsWithTools,
@@ -139,11 +140,8 @@ import {
     shouldShowRosettaWarning,
     dismissRosettaWarning,
     getSessionSyncConfig,
-    addToRecentItems,
     getTheme,
     hasCheckedClaudeCodeInstallation,
-    getLaunchCount,
-    getOnboardingState,
     incrementLaunchCount,
     wasCommunityPopupShownThisLaunch,
     markClaudeCodeInstallationChecked,
@@ -155,16 +153,14 @@ import {
     getClaudeCodeSettings,
     getAttachmentStagingConfig,
     getOpenCodeModelCatalogCache,
-    getAiSettingsStore,
     getProviderApiKeyFromSettings,
     isSettingsAgentToolsDisabled,
     isTrackersAgentToolsEnabled,
     setOpenCodeModelCatalogCache,
     store
 } from './utils/store';
-import { shouldShowFirstLaunchOnboarding } from './utils/firstLaunchOnboarding';
 import { getAIProviderOverridesWithWorktreeFallback } from './utils/aiSettingsMerge';
-import { registerMCPConfigHandlers } from './ipc/MCPConfigHandlers';
+import { refreshMcpAppConfigs, registerMCPConfigHandlers } from './ipc/MCPConfigHandlers';
 import { registerMcpSessionStatusHandlers } from './ipc/McpSessionStatusHandlers';
 import { getOpenCodeConfigService, registerOpenCodeConfigHandlers } from './ipc/OpenCodeConfigHandlers';
 import { createOpenCodeModelCatalogCacheKey } from './services/OpenCodeModelCatalogService';
@@ -191,7 +187,8 @@ import {
 } from './services/attachments/attachmentStagingRoot';
 import { cliManager } from './services/CLIManager';
 import { initEnhancedPath, getEnhancedPath, getShellEnvironment } from './services/shellEnvironment';
-import { registerWorkspaceWindow, registerExtensionTools, shutdownHttpServer, startMcpHttpServer, updateDocumentState, getActiveExtensionShortNames } from './mcp/httpServer';
+import { registerWorkspaceWindow, registerExtensionTools, shutdownHttpServer, startMcpHttpServer, updateDocumentState } from './mcp/httpServer';
+import { getActiveExtensionMcpServers } from './mcp/mcpWorkspaceResolver';
 import { writeMcpEndpointDescriptor, removeMcpEndpointDescriptor, type EndpointWorkspace } from './mcp/mcpEndpointDescriptor';
 import {
   WorkspaceBackendLifecycle,
@@ -240,12 +237,10 @@ import { initVoiceModeSettingsHandler } from './services/voice/VoiceModeSettings
 import { initDictationService } from './services/dictation/DictationService';
 import { registerWalkthroughHandlers } from './ipc/WalkthroughHandlers';
 import { registerDataModelHandlers } from './ipc/DataModelHandlers';
-import { registerClaudeUsageHandlers } from './ipc/ClaudeUsageHandlers';
+import { registerProviderUsageHandlers } from './ipc/ProviderUsageHandlers';
 import { claudeUsageService } from './services/ClaudeUsageService';
-import { registerCodexUsageHandlers } from './ipc/CodexUsageHandlers';
 import { codexUsageService } from './services/CodexUsageService';
-import { registerGeminiUsageHandlers } from './ipc/GeminiUsageHandlers';
-import { registerGeminiAuthHandlers } from './ipc/GeminiAuthHandlers';
+import { registerGeminiAgyHandlers } from './ipc/GeminiAgyHandlers';
 import { geminiUsageService } from './services/GeminiUsageService';
 import { codexAuthService } from './services/CodexAuthService';
 import { registerExtensionHandlers, getClaudePluginPaths, initializeExtensionFileTypes } from './ipc/ExtensionHandlers';
@@ -263,7 +258,6 @@ import {
   CopilotCLIProvider,
   GrokBuildProvider,
   CursorAgentProvider,
-  GeminiAntigravityProvider,
   GeminiCodingAgentProvider,
   configureOpenCodeModelCatalog,
 } from '@nimbalyst/runtime/ai/server';
@@ -271,15 +265,11 @@ import { configureMcpServers } from '@nimbalyst/runtime/ai/server';
 import { matchesAllowPattern } from '@nimbalyst/runtime/ai/server/permissions/toolPermissionHelpers';
 import { resolveCodexPreEditHookScriptPath } from './services/ai/codexPreEditHookPath';
 import {configureCodexShellTracking, shellTrackingCoverage} from './services/ai/codexShellTrackingHost';
+import { configureGitRunner, shutdownGitRunner } from './services/git/gitRunnerService';
 import {configureClaudeShellTracking, registerClaudeShellSession, releaseClaudeShellSession} from './services/ai/claudeShellTrackingHost';
 import {setShellWindowLifecycle, setWatcherLossReporter} from './services/ai/HooklessAgentFileWatcher';
 import { createGrokAskUserQuestionHandler } from './services/ai/grokAskUserQuestionHandler';
-import { executeGeminiTool } from './services/ai/geminiToolExecutor';
 import { sessionFileTracker } from './services/SessionFileTracker';
-import {
-  refreshHeadlessAgentAvailability,
-  setHeadlessAgentEnhancedPathLoader,
-} from './services/ai/headlessAgentAvailability';
 import {
   headlessAgentMcpConfigService,
   type HeadlessAgentMcpTarget,
@@ -317,9 +307,8 @@ import {
   setAuthCallbackSuccessHandler,
 } from './services/StytchAuthService';
 import { requestMobilePush } from './services/ai/mobilePushRequest';
-import { registerTrackerSyncHandlers, initializeTrackerSync } from './services/TrackerSyncManager';
-import { ensureWorkspaceLocalNumbersInBackground } from './services/tracker/ensureWorkspaceLocalNumbers';
-import { initTrackerSchemaService, updateTrackerSchemaWorkspace } from './services/TrackerSchemaService';
+import { registerTrackerSyncHandlers } from './services/TrackerSyncManager';
+import { initTrackerSchemaService } from './services/TrackerSchemaService';
 import { registerTrackerLifecycleIpc } from './services/tracker/trackerLifecycleService';
 import { initTrackerNavigationService } from './services/TrackerNavigationService';
 import { initPersonalPagesService } from './services/PersonalPagesService';
@@ -328,7 +317,6 @@ import { initTrackerSavedViewService } from './services/TrackerSavedViewService'
 import { initTrackerRevisionService } from './services/tracker/trackerRevisionService';
 import {
   registerTeamHandlers,
-  autoMatchTeamForWorkspace,
   getOrgScopedJwt,
   resolveInviteDeepLink,
   type InviteDeepLinkOutcome,
@@ -367,6 +355,10 @@ import { TrayManager } from './tray/TrayManager';
 import { pathToFileURL } from 'url';
 import { registerLinuxAppImageProtocolHandler } from './services/LinuxProtocolRegistration';
 import { installWindowOpenGuard } from './window/windowOpenGuard';
+import { installMcpAppNavigationGuard, registerMcpAppDisplay } from './protocols/mcpAppShell';
+import { installDashboardNavigationGuard, registerDashboardViews } from './protocols/dashboardShell';
+import { dashboardViewDeps } from './dashboards/dashboardReportReader';
+import { mcpAppRecords } from '@nimbalyst/runtime/ai/server/providers/claudeCode/mcpAppCapture';
 import { openConsoleDeepLink } from './services/consoleLinks/consoleLinkHandlers';
 import { resolveClaudeConfigDir } from '@nimbalyst/runtime/ai/server/providers/claudeCode/claudeConfigDir';
 import { parseConversationDeepLink } from '../shared/conversationDeepLinks';
@@ -433,6 +425,8 @@ registerCollabAssetSchemeAsPrivileged();
 // file links that slip past the renderer's link routing used to open blank
 // white child windows.
 installWindowOpenGuard();
+installMcpAppNavigationGuard();
+installDashboardNavigationGuard();
 
 // NOTE: User data directory configuration is handled in bootstrap.ts
 // which runs BEFORE this file is imported, ensuring electron-store
@@ -1016,7 +1010,7 @@ function handleAppActionLink(
 ): AppAction | null {
     const action = dispatchAppActionLink(url, {
         openProjectManager: () => {
-            createWorkspaceManagerWindow();
+            createEmptyWindow();
         },
         openKeyboardShortcuts: () => {
             const targetWindow =
@@ -1255,9 +1249,11 @@ async function openTeamInviteFromDeepLink(orgId: string, email?: string): Promis
 
     const target = getMostRecentlyFocusedWorkspaceWindow();
     if (!target || target.isDestroyed()) {
-        // No project window to surface this in — the workspace manager is the
-        // only place a brand-new invitee can act on it.
-        createWorkspaceManagerWindow();
+        // No project window: the start page applies it (sign-in happens in its
+        // Settings > Account). A start page that is already open drains on
+        // the nudge; a new one drains when it mounts.
+        const startPage = createEmptyWindow();
+        if (!startPage.isDestroyed()) startPage.webContents.send('deep-link:team-invite-available');
         return;
     }
 
@@ -1326,12 +1322,12 @@ async function openTrackerFromDeepLink(
         return true;
     }
 
-    logger.main.info('[DeepLink] Opening new window for tracker workspace:', {
+    logger.main.info('[DeepLink] Opening window for tracker workspace:', {
         workspacePath,
         trackerId,
         view,
     });
-    createWindow(false, true, workspacePath);
+    openProjectWindow(workspacePath);
     return true;
 }
 
@@ -1419,8 +1415,7 @@ app.on('open-file', ownerOnly('open-file', (event, path) => {
 function openLaunchTarget(target: LaunchTarget): boolean {
     if (target.kind === 'directory') {
         logger.main.info(`[LaunchTarget] Opening folder: ${target.path}`);
-        openOrFocusWorkspaceWindow(target.path);
-        updateTrackerSchemaWorkspace(target.path);
+        openProjectWindow(target.path);
         return true;
     }
     if (target.kind === 'file') {
@@ -1431,6 +1426,10 @@ function openLaunchTarget(target: LaunchTarget): boolean {
     logger.main.warn(`[LaunchTarget] Path does not exist: ${target.path}`);
     return false;
 }
+
+// A window opened to show a file reveals inactive during launch and joins the
+// single startup foregrounding.
+const FILE_OPEN_WINDOW_OPTIONS = { startupReveal: true, startupFrontmost: true } as const;
 
 // Helper function to open a file with workspace detection
 async function openFileWithWorkspaceDetection(filePath: string, line?: number): Promise<void> {
@@ -1453,15 +1452,12 @@ async function openFileWithWorkspaceDetection(filePath: string, line?: number): 
         // File belongs to a known workspace
         logger.main.info(`File belongs to workspace: ${workspacePath}`);
 
-        // No open window holds the project: create a workspace window for it
-        const workspaceWindow = createWindow(false, true, workspacePath, undefined, {
-            startupReveal: true,
-            startupFrontmost: true,
-        });
-        updateTrackerSchemaWorkspace(workspacePath);
-        // createWindow reveals the window itself — inactive while this runs
-        // during launch, activating for a file opened later.
-        loadFileIntoWindow(workspaceWindow, filePath, undefined, line);
+        // No open window holds the project: bind the start page or create a
+        // window. A new window reveals itself, inactive while this runs during
+        // launch, activating for a file opened later. The queued file makes
+        // the project open in Files mode.
+        const opened = openProjectWindow(workspacePath, { addToRecent: false, createOptions: FILE_OPEN_WINDOW_OPTIONS });
+        loadFileIntoWindow(opened.window, filePath, opened.workspacePath, line);
     } else {
         // File is not in a known workspace - open it in the frontmost workspace window as an external file
         logger.main.info(`File not in known workspace, opening as external file in frontmost window`);
@@ -1474,24 +1470,14 @@ async function openFileWithWorkspaceDetection(filePath: string, line?: number): 
             const suggestedWorkspace = suggestWorkspaceForFile(filePath);
             if (suggestedWorkspace && suggestedWorkspace !== path.dirname(filePath)) {
                 logger.main.info(`Opening suggested workspace: ${suggestedWorkspace}`);
-                addToRecentItems('workspaces', suggestedWorkspace, path.basename(suggestedWorkspace));
-                const newWindow = createWindow(false, true, suggestedWorkspace, undefined, {
-                    startupReveal: true,
-                    startupFrontmost: true,
-                });
-                updateTrackerSchemaWorkspace(suggestedWorkspace);
-                loadFileIntoWindow(newWindow, filePath, undefined, line);
+                const opened = openProjectWindow(suggestedWorkspace, { createOptions: FILE_OPEN_WINDOW_OPTIONS });
+                loadFileIntoWindow(opened.window, filePath, opened.workspacePath, line);
             } else {
                 // No project root detected - use the file's directory as workspace
                 const fileDir = path.dirname(filePath);
                 logger.main.info(`Using file directory as workspace: ${fileDir}`);
-                addToRecentItems('workspaces', fileDir, path.basename(fileDir));
-                const newWindow = createWindow(false, true, fileDir, undefined, {
-                    startupReveal: true,
-                    startupFrontmost: true,
-                });
-                updateTrackerSchemaWorkspace(fileDir);
-                loadFileIntoWindow(newWindow, filePath, undefined, line);
+                const opened = openProjectWindow(fileDir, { createOptions: FILE_OPEN_WINDOW_OPTIONS });
+                loadFileIntoWindow(opened.window, filePath, opened.workspacePath, line);
             }
         }
     }
@@ -1604,6 +1590,9 @@ app.whenReady().then(ownerOnly('app initialisation', async () => {
     workspaceBackendLifecycle.observeModuleStarts();
     checkpoint('app-ready');
 
+    // Enable lazy Git runner startup on Linux for shell tracking and status reads.
+    configureGitRunner();
+
     // Windows opened from here on are revealed without activating; the app is
     // foregrounded exactly once, after the last of them is on screen.
     beginStartupActivation();
@@ -1664,6 +1653,8 @@ app.whenReady().then(ownerOnly('app initialisation', async () => {
     // BrowserSessionService's WebContentsView. Workspaces are added to the
     // allowlist alongside nim-asset below.
     registerNimPreviewProtocolHandler();
+    registerMcpAppDisplay(workspacePath => findWindowByWorkspace(workspacePath)?.webContents);
+    registerDashboardViews(workspacePath => findWindowByWorkspace(workspacePath)?.webContents, dashboardViewDeps);
 
     // Browser session IPC handlers + state-changed event broadcast. The
     // service itself owns the WebContentsView pool.
@@ -1798,7 +1789,8 @@ app.whenReady().then(ownerOnly('app initialisation', async () => {
     await registerSessionHandlers();
     await registerSessionStateHandlers();
     await registerThemeHandlers();
-    setupWorkspaceManagerHandlers();
+    setupStartPageHandlers();
+    installWorkspaceBackgroundInit();
     safeOn('app-action:dispatch', (event, url: unknown) => {
         if (typeof url !== 'string') {
             logger.main.warn('[AppAction] Ignoring non-string renderer action link');
@@ -1852,12 +1844,10 @@ app.whenReady().then(ownerOnly('app initialisation', async () => {
     registerAnalyticsHandlers();
     registerFeatureUsageHandlers();
     registerNotificationHandlers();
-    registerClaudeUsageHandlers();
+    registerProviderUsageHandlers();
     claudeUsageService.initialize();
-    registerCodexUsageHandlers();
     codexUsageService.initialize();
-    registerGeminiUsageHandlers();
-    registerGeminiAuthHandlers();
+    registerGeminiAgyHandlers();
     geminiUsageService.initialize();
     registerPermissionHandlers();
     registerGitStatusHandlers();
@@ -1873,6 +1863,7 @@ app.whenReady().then(ownerOnly('app initialisation', async () => {
     registerLinkPreviewHandlers();
     registerCodeExcerptHandlers();
     registerWakeupHandlers();
+    registerRunSheetHandlers();
     registerBlitzHandlers();
     registerProjectMigrationHandlers();
     registerSuperLoopHandlers();
@@ -1956,6 +1947,7 @@ app.whenReady().then(ownerOnly('app initialisation', async () => {
 
     // Register change callback to notify all windows when MCP config changes
     mcpConfigService.onChange((scope, workspacePath) => {
+        void refreshMcpAppConfigs(scope === 'workspace' ? workspacePath : undefined);
         logger.mcp.info('[MCP] Config changed:', { scope, workspacePath });
 
         // Notify all windows
@@ -1991,6 +1983,7 @@ app.whenReady().then(ownerOnly('app initialisation', async () => {
         }
         const mergedConfig = await mcpConfigService.getMergedConfig(workspacePath);
         const allServers = mergedConfig.mcpServers || {};
+        if (workspacePath) mcpAppRecords.reconcileConfig(workspacePath, allServers);
 
         // Filter to servers enabled for Claude Agent and process for runtime
         // (On Windows, converts npm/npx/etc commands to .cmd equivalents)
@@ -2289,45 +2282,13 @@ app.whenReady().then(ownerOnly('app initialisation', async () => {
     GrokBuildProvider.setEnhancedPathLoader(() => getEnhancedPath());
     CursorAgentProvider.setEnhancedPathLoader(() => getEnhancedPath());
 
-    // Gemini executes its tools in this process. The provider ships in the
-    // runtime package, which cannot import from main, so the executor is
-    // injected rather than imported.
-    GeminiAntigravityProvider.setToolExecutor(executeGeminiTool);
     GeminiCodingAgentProvider.configureCli(
       workspace => loadEnabledMcpServersFor(MCP_PROVIDER_IDS.GEMINI, 'Gemini', workspace),
       () => getShellEnvironment(),
       () => getEnhancedPath(),
     );
-    // The Antigravity language server enforces a supported-build floor against
-    // --override_ide_version and rejects anything below it. Reading the value
-    // from settings means a user hit by a vendor-side bump can raise it without
-    // waiting for a Nimbalyst release; the baked-in default is what works today.
-    GeminiAntigravityProvider.setServerConfigLoader(() => {
-      const settings = (getAiSettingsStore().get('providerSettings', {}) as Record<string, {
-        overrideIdeVersion?: unknown;
-        spawnPortCandidates?: unknown;
-      }>)['antigravity-gemini-agent'] ?? {};
-      return {
-        overrideIdeVersion: typeof settings.overrideIdeVersion === 'string'
-          ? settings.overrideIdeVersion
-          : undefined,
-        spawnPortCandidates: Array.isArray(settings.spawnPortCandidates)
-          ? settings.spawnPortCandidates.filter(
-            (port): port is number => typeof port === 'number' && Number.isFinite(port) && port > 0,
-          )
-          : undefined,
-      };
-    });
-
-    // Grok, Cursor and Gemini default to on when their tool is present and
-    // usable. Deliberately fire-and-forget: subprocess spawns must not sit on
-    // the startup path, and until this resolves all three read as unavailable,
-    // so the providers appear a beat after launch rather than blocking it.
-    // Nothing is written to settings -- see headlessAgentAvailability.ts.
-    setHeadlessAgentEnhancedPathLoader(() => getEnhancedPath());
-    void refreshHeadlessAgentAvailability().catch((error) => {
-      logger.ai.warn('[AI] Headless agent availability probe failed:', error);
-    });
+    // The headless agent probe (Grok, Cursor, Gemini) is started by the agent
+    // readiness service once a window has been shown; see agentReadinessRuntime.ts.
 
     configureOpenCodeModelCatalog({
       loadCache: (workspacePath) => getOpenCodeModelCatalogCache(workspacePath),
@@ -2872,8 +2833,7 @@ app.whenReady().then(ownerOnly('app initialisation', async () => {
         // `nimbalyst-trackers`); default on.
         configureMcpServers({
             mcpServerPort: result.port,
-            extensionMcpServerNamesLoader: (workspacePath?: string) =>
-                getActiveExtensionShortNames(workspacePath),
+            extensionMcpServerNamesLoader: getActiveExtensionMcpServers,
             trackersAgentToolsDisabledLoader: (workspacePath?: string) =>
                 workspacePath ? !isTrackersAgentToolsEnabled(workspacePath) : false,
         });
@@ -3071,12 +3031,6 @@ app.whenReady().then(ownerOnly('app initialisation', async () => {
         dismissDiscordInvitation();
     });
 
-    // Set up IPC handler for Windows Claude Code warning dismissal
-    safeOn('dismiss-claude-code-windows-warning', (event) => {
-        logger.main.info('User dismissed Windows Claude Code warning permanently');
-        dismissClaudeCodeWindowsWarning();
-    });
-
     // Rosetta warning: x64 build running on Apple Silicon via translation
     safeHandle('platform:should-show-rosetta-warning', async () => {
         return shouldShowRosettaWarning();
@@ -3197,48 +3151,30 @@ app.whenReady().then(ownerOnly('app initialisation', async () => {
             }
         }
 
-        const window = createWindow(false, true, workspacePath, undefined, {
-            startupReveal: true,
-            startupFrontmost: true,
+        // bindWorkspaceToWindow matches the team, starts tracker sync and the
+        // rest after yielding, so the CLI open does not inherit that work on
+        // the startup tick.
+        const { window } = openProjectWindow(workspacePath, {
+            createOptions: { startupReveal: true, startupFrontmost: true },
         });
 
-        setTimeout(() => {
-            // Yield before background workspace initialization so CLI opens don't
-            // inherit synchronous git/process work on the startup tick.
-            void autoMatchTeamForWorkspace(workspacePath).catch(() => {});
-            void initializeTrackerSync(workspacePath).catch(() => {});
-            // Sibling, not a step inside tracker sync: that path returns early
-            // for a workspace with no team, which is exactly the workspace whose
-            // items have nothing but a local number.
-            ensureWorkspaceLocalNumbersInBackground(workspacePath);
-            updateTrackerSchemaWorkspace(workspacePath);
-        }, 0);
-
         window.once('ready-to-show', () => {
-            // createWindow already revealed the window; showing it again here
+            // The window already revealed itself; showing it again here
             // would activate the app ahead of the single startup foregrounding.
             // Notify renderer to ensure workspace UI syncs with the selected path
             window.webContents.send('open-workspace-from-cli', workspacePath);
-
-            // If --file was specified, open the file after workspace UI initializes
-            if (fileToOpen) {
-                // Give the renderer time to initialize workspace mode, then load the file
-                setTimeout(() => {
-                    loadFileIntoWindow(window, fileToOpen);
-                }, 200);
-            }
         });
-    } else if (!sessionRestored && !pendingFilePath) {
-        // No session to restore and no file to open - show Workspace Manager
-        const onboardingState = getOnboardingState();
-        if (shouldShowFirstLaunchOnboarding({
-            unifiedOnboardingCompleted: onboardingState.unifiedOnboardingCompleted,
-            launchCount: getLaunchCount(),
-        })) {
-            createWorkspaceManagerWindow({ showOnboarding: true, safeMode: safeModeRequested, startupReveal: true });
-        } else {
-            createWorkspaceManagerWindow({ safeMode: safeModeRequested, startupReveal: true });
+        // If --file was specified, queue it now: the renderer pulls the queue
+        // when it mounts, and a queued file makes a project with no saved mode
+        // open in Files mode rather than Agent mode.
+        if (fileToOpen) {
+            loadFileIntoWindow(window, fileToOpen, workspacePath);
         }
+    } else if (!sessionRestored && !pendingFilePath) {
+        // No session to restore and no file to open: one window with the start
+        // page. The first-run setup is inline there, shown until the first
+        // project opens.
+        createEmptyWindow({ safeMode: safeModeRequested, startupReveal: true });
     } else if (pendingFilePath) {
         // Handle pending file with workspace detection
         const fileToOpen = pendingFilePath;
@@ -3382,16 +3318,15 @@ app.whenReady().then(ownerOnly('app initialisation', async () => {
     });
 }));
 
-// Its activate and window-all-closed handlers open the Project Manager, which a
+// Its activate and window-all-closed handlers open the start page, which a
 // second instance waiting for open-file on macOS must not do (#1188).
 if (ownsAppLifecycle()) {
     initializeApplicationWindowRecovery({
         // quit-and-install strips before-quit, so isAppQuitting never flips on that path.
         isQuitting: () => isAppQuitting || isAppRestarting || AutoUpdaterService.isUpdatingApp(),
         getPreferredProjectWindow: getMostRecentlyFocusedWorkspaceWindow,
-        getWorkspaceManagerWindow,
-        createWorkspaceManagerWindow,
-        wasWorkspaceManagerManuallyClosed,
+        getEmptyWindow,
+        createEmptyWindow,
         isMenuBarIslandWindow,
         isMenuBarIslandVisible,
         isMenuBarIslandInteracting,
@@ -3537,6 +3472,9 @@ app.on('before-quit', ownerOnly('quit cleanup', async (event) => {
 
     // Mark app as quitting to prevent interval operations
     isAppQuitting = true;
+
+    // Past the cancellable dialog, cancel pending Git work before stopping the runner.
+    shutdownGitRunner();
 
     // Start stopping extension-started commands now (the quit can no longer be
     // cancelled) so their grace period overlaps the rest of the cleanup instead
