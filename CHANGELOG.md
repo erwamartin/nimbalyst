@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 <!-- New features go here -->
+- Claude Opus 5.6 and Sonnet 5.6 are now available in Claude Agent, Claude Code CLI and the Claude API model picker; the Opus and Sonnet rows run 5.6, Opus 5.6 is the new Claude API default, and Opus 5.5 and Sonnet 5.5 stay selectable
 
 ### Changed
 <!-- Changes to existing functionality go here -->

@@ -12,13 +12,16 @@ describe('supportsThinkingToggle', () => {
   it.each(['claude-code', 'claude-code-cli'])('matches the CLI rejects_disabled_thinking list for Sonnet on %s', (provider) => {
     // CLI 2.1.284 marks Sonnet 5.5 rejects_disabled_thinking and silently
     // ignores a disabled request, so the toggle would be a no-op.
+    expect(supportsThinkingToggle(`${provider}:sonnet-5-6`)).toBe(false);
     expect(supportsThinkingToggle(`${provider}:sonnet-5-5`)).toBe(false);
     expect(supportsThinkingToggle(`${provider}:sonnet-1m`)).toBe(false);
     expect(supportsThinkingToggle(`${provider}:sonnet-5`)).toBe(true);
     expect(supportsThinkingToggle(`${provider}:sonnet-4-6`)).toBe(true);
+    expect(canDisableClaudeThinking('claude-sonnet-5-6')).toBe(false);
     expect(canDisableClaudeThinking('claude-sonnet-5-5')).toBe(false);
     expect(canDisableClaudeThinking('claude-sonnet-5')).toBe(true);
     expect(supportsEffortLevel(`${provider}:sonnet-5`)).toBe(true);
+    expect(supportsEffortLevel(`${provider}:sonnet-5-5`)).toBe(true);
   });
 
   it('offers effort on every retained pinned Opus and Fable row', () => {
@@ -27,6 +30,7 @@ describe('supportsThinkingToggle', () => {
   });
 
   it.each(['claude-code', 'claude-code-cli'])('handles explicit Opus versions and 1M selections for %s', (provider) => {
+    expect(supportsThinkingToggle(`${provider}:opus-5-6-1m`)).toBe(false);
     expect(supportsThinkingToggle(`${provider}:opus-5-5-1m`)).toBe(false);
     expect(supportsThinkingToggle(`${provider}:opus-5`)).toBe(true);
     expect(supportsThinkingToggle(`${provider}:opus-5-1m`)).toBe(true);
