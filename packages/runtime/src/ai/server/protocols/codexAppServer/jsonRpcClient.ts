@@ -12,7 +12,7 @@
 // logs and continues.
 
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
-import { readNewlineDelimited } from '../readNewlineDelimited';
+import { readNewlineDelimited } from '../../../../core/readNewlineDelimited';
 import type {
   RpcId,
   RpcRequest,

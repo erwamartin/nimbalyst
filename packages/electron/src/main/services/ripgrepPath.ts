@@ -6,7 +6,7 @@
 import { spawn } from 'child_process';
 import { app } from 'electron';
 import fs, { existsSync } from 'fs';
-import { createInterface } from 'readline';
+import { readNewlineDelimited } from '@nimbalyst/runtime/core/readNewlineDelimited';
 import os from 'os';
 import path from 'path';
 
@@ -85,14 +85,12 @@ export function streamRipgrepLines(args: string[], onLine: (line: string) => boo
             if (stderr.length < 4096) stderr += chunk;
         });
 
-        const lines = createInterface({ input: rg.stdout, crlfDelay: Infinity });
-        lines.on('line', line => {
-            // readline can still deliver lines buffered before close().
+        readNewlineDelimited(rg.stdout, line => {
+            // Lines already buffered still arrive after the kill.
             if (stopped || !line) return;
             sawOutput = true;
             if (onLine(line) === false) {
                 stopped = true;
-                lines.close();
                 rg.kill();
             }
         });

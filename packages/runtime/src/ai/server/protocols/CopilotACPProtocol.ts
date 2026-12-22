@@ -15,7 +15,7 @@
  */
 
 import { spawn, ChildProcess } from 'child_process';
-import { readNewlineDelimited } from './readNewlineDelimited';
+import { readNewlineDelimited } from '../../../core/readNewlineDelimited';
 import {
   AgentProtocol,
   ProtocolSession,

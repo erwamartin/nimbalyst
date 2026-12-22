@@ -40,6 +40,11 @@ export default defineConfig({
         find: '@nimbalyst/runtime/core/citationSyntax',
         replacement: path.join(repoRoot, 'packages/runtime/src/core/citationSyntax.ts'),
       },
+      // The line reader both stdio servers share; see src/types/readNewlineDelimited.d.ts.
+      {
+        find: '@nimbalyst/runtime/core/readNewlineDelimited',
+        replacement: path.join(repoRoot, 'packages/runtime/src/core/readNewlineDelimited.ts'),
+      },
       // The static export's colored-text parser; see src/types/textColorSyntax.d.ts.
       {
         find: '@nimbalyst/runtime/core/textColorSyntax',

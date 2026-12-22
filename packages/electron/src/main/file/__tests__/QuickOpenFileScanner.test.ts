@@ -162,4 +162,18 @@ describe('large workspaces', () => {
       await rm(contentRoot, { recursive: true, force: true });
     }
   }, 30_000);
+
+  it.skipIf(process.platform === 'win32')('finds text and file names that contain Unicode line separators', async () => {
+    const root = fs.realpathSync.native(await mkdtemp(path.join(os.tmpdir(), 'nimbalyst-content-separator-')));
+    const file = path.join(root, 'a\u2028b.md');
+    try {
+      await writeFile(file, 'needle\u2028after\n');
+      expect((await buildQuickOpenCacheForRoot(root)).map(entry => entry.path)).toEqual([file]);
+      expect(await searchFileContent([root], 'needle')).toEqual([
+        { path: file, isContentMatch: true, matches: [{ line: 1, text: 'needle\u2028after', start: 0, end: 6 }] },
+      ]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
 });

@@ -13,7 +13,8 @@
 
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
-import { createInterface } from 'node:readline';
+
+import { readNewlineDelimited } from '@nimbalyst/runtime/core/readNewlineDelimited';
 
 import { citableInputsFromTranscript, selectInputs, type SessionInputKind } from './claudeTranscriptInputs';
 import { locateTranscript, type LocatorDeps } from './claudeTranscriptLocator';
@@ -126,8 +127,7 @@ export function main(): void {
     },
     gitIdentity: () => ({ name: gitConfig(env.CLAUDE_PROJECT_DIR, 'user.name'), email: gitConfig(env.CLAUDE_PROJECT_DIR, 'user.email') }),
   };
-  const lines = createInterface({ input: process.stdin });
-  lines.on('line', (line) => {
+  readNewlineDelimited(process.stdin, (line) => {
     if (!line.trim()) return;
     let message: JsonRpcRequest;
     try {

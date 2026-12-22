@@ -15,7 +15,7 @@ vi.mock('electron', async () => ({
 }));
 
 import { SQLiteDatabase } from '../../database/sqlite/SQLiteDatabase';
-import { planCurrentTasksTrim, trimSessionCurrentTasks, type TrimDatabase } from '../sessionCurrentTasksTrim';
+import { planCurrentTasksTrim, trimSessionCurrentTasks, verifyGzipLines, type TrimDatabase } from '../sessionCurrentTasksTrim';
 
 let tmpDir: string;
 let sqlite: SQLiteDatabase;
@@ -86,4 +86,18 @@ it('never plans a write for an unparseable or already-bounded list, and keeps ma
   expect(plan?.kept[0]).toEqual({ note: 'no id' });
   expect(plan?.kept).toHaveLength(21);
   expect(plan?.removed).toHaveLength(5);
+});
+
+it('verifies an export whose text contains Unicode line separators, and rejects a damaged or missing one', async () => {
+  const file = path.join(tmpDir, 'export.jsonl.gz');
+  const bytes = zlib.gzipSync(`${JSON.stringify({ summary: 'a\u2028b\u2029c' })}\n${JSON.stringify({ summary: 'd' })}\n`);
+  fs.writeFileSync(file, bytes);
+  expect(await verifyGzipLines(file, 2)).toBe(true);
+  expect(await verifyGzipLines(file, 3)).toBe(false);
+
+  fs.writeFileSync(file, bytes.subarray(0, bytes.length - 12));
+  expect(await verifyGzipLines(file, 2)).toBe(false);
+  fs.writeFileSync(file, zlib.gzipSync('{"summary":\n{}\n'));
+  expect(await verifyGzipLines(file, 2)).toBe(false);
+  expect(await verifyGzipLines(path.join(tmpDir, 'missing.gz'), 0)).toBe(false);
 });

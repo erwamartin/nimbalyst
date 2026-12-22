@@ -77,6 +77,8 @@ await build({
     '@nimbalyst/wiki-plugin/session-inputs': path.join(packageDir, '../extensions/knowledge/src/sessionInputs/server.ts'),
     // The session-inputs server's citation format, as the plugin bundle resolves it.
     '@nimbalyst/runtime/core/citationSyntax': path.join(packageDir, '../runtime/src/core/citationSyntax.ts'),
+    // The line reader both stdio servers share; see src/types/readNewlineDelimited.d.ts.
+    '@nimbalyst/runtime/core/readNewlineDelimited': path.join(packageDir, '../runtime/src/core/readNewlineDelimited.ts'),
     // The static export's colored-text parser; see src/types/textColorSyntax.d.ts.
     '@nimbalyst/runtime/core/textColorSyntax': path.join(packageDir, '../runtime/src/core/textColorSyntax.ts'),
     // The editor's comment quote matcher, for anchor states in `nim wiki comments`; see src/types/quoteMatch.d.ts.

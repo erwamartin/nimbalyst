@@ -6,8 +6,8 @@
  * stdout carries protocol messages and nothing else. A stray line there is a
  * parse error on the client's side, so all logging goes to stderr.
  */
-import { createInterface } from 'node:readline';
 import type { Readable, Writable } from 'node:stream';
+import { readNewlineDelimited } from '@nimbalyst/runtime/core/readNewlineDelimited';
 import { TeamScopeRefusal, textResult, type ToolMap } from './toolMap.js';
 
 const DEFAULT_PROTOCOL = '2025-06-18';
@@ -107,8 +107,7 @@ export function runStdioServer(options: StdioServerOptions): Promise<void> {
   let queue = Promise.resolve();
 
   return new Promise((resolve) => {
-    const lines = createInterface({ input, crlfDelay: Infinity });
-    lines.on('line', (line) => {
+    readNewlineDelimited(input, (line) => {
       if (!line.trim()) return;
       queue = queue.then(async () => {
         let message: unknown;
@@ -121,8 +120,7 @@ export function runStdioServer(options: StdioServerOptions): Promise<void> {
         const response = await handleMessage(message, options.tools, options.serverInfo, options.takeNotice, options.instructions);
         if (response) send(response);
       });
-    });
-    lines.on('close', () => {
+    }, () => {
       void queue.then(() => resolve());
     });
   });

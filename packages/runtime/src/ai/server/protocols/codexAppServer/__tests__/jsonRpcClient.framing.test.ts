@@ -2,7 +2,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { PassThrough } from 'node:stream';
-import { readNewlineDelimited } from '../../readNewlineDelimited';
+import { readNewlineDelimited } from '../../../../../core/readNewlineDelimited';
 import { JsonRpcClient } from '../jsonRpcClient';
 
 // `slow` writes one byte at a time so multi-byte characters straddle chunks.

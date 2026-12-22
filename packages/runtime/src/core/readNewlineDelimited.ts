@@ -1,10 +1,10 @@
 import type { Readable } from 'node:stream';
 
 /**
- * Calls `onLine` for each `\n`-terminated line, and for an unterminated last line.
+ * Calls `onLine` for each `\n`-terminated line and for an unterminated last line, then `onEnd`.
  * Node's readline also splits on U+2028 and U+2029, which JSON strings may contain raw.
  */
-export function readNewlineDelimited(stream: Readable, onLine: (line: string) => void): void {
+export function readNewlineDelimited(stream: Readable, onLine: (line: string) => void, onEnd?: () => void): void {
   let fragments: string[] = [];
   stream.setEncoding('utf8');
   stream.on('data', (chunk: string) => {
@@ -21,5 +21,6 @@ export function readNewlineDelimited(stream: Readable, onLine: (line: string) =>
   stream.on('end', () => {
     if (fragments.length > 0) onLine(fragments.join(''));
     fragments = [];
+    onEnd?.();
   });
 }

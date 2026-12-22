@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 <!-- Bug fixes go here -->
 - Codex and Copilot sessions no longer time out or lose messages when the conversation contains invisible Unicode line separators, such as text copied from Figma
+- File search, Quick Open and the `nim` tools no longer miss results or fail when text or file names contain invisible Unicode line separators
 
 ### Removed
 <!-- Removed features go here -->

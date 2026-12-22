@@ -26,9 +26,9 @@
  */
 import * as fs from 'fs';
 import * as path from 'path';
-import * as readline from 'readline';
 import * as zlib from 'zlib';
 import { pipeline } from 'stream/promises';
+import { readNewlineDelimited } from '@nimbalyst/runtime/core/readNewlineDelimited';
 import { persistedTasks, pruneFinishedTasks, type TrackedSystemTask } from '@nimbalyst/runtime/ai/server/providers/claudeCode/systemTaskChunks';
 import { sessionMetadataMergeSql } from './sessionMetadataMerge';
 
@@ -107,13 +107,20 @@ class GzipLines {
 /** Re-read an export from disk: every line must parse, and the count must match. */
 export async function verifyGzipLines(file: string, expectedLines: number): Promise<boolean> {
   let count = 0;
-  const lines = readline.createInterface({ input: fs.createReadStream(file).pipe(zlib.createGunzip()), crlfDelay: Infinity });
   try {
-    for await (const line of lines) {
-      if (!line) continue;
-      JSON.parse(line);
-      count++;
-    }
+    await new Promise<void>((resolve, reject) => {
+      const input = fs.createReadStream(file).on('error', reject);
+      const lines = input.pipe(zlib.createGunzip()).on('error', reject);
+      readNewlineDelimited(lines, line => {
+        if (!line) return;
+        try {
+          JSON.parse(line);
+          count++;
+        } catch (error) {
+          reject(error);
+        }
+      }, resolve);
+    });
   } catch {
     return false;
   }

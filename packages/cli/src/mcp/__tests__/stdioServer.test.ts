@@ -49,6 +49,7 @@ beforeAll(async () => {
       // As in scripts/build.mjs: the session-inputs server `nim hook` runs.
       '@nimbalyst/wiki-plugin/session-inputs': path.join(repoRoot, 'packages/extensions/knowledge/src/sessionInputs/server.ts'),
       '@nimbalyst/runtime/core/citationSyntax': path.join(repoRoot, 'packages/runtime/src/core/citationSyntax.ts'),
+      '@nimbalyst/runtime/core/readNewlineDelimited': path.join(repoRoot, 'packages/runtime/src/core/readNewlineDelimited.ts'),
       '@nimbalyst/runtime/core/textColorSyntax': path.join(repoRoot, 'packages/runtime/src/core/textColorSyntax.ts'),
       '@nimbalyst/runtime/editor/commenting/quoteMatch': path.join(repoRoot, 'packages/runtime/src/editor/commenting/quoteMatch.ts'),
     },
@@ -242,6 +243,27 @@ describe('tool calls', () => {
     expect(refused.result.isError).toBe(true);
     expect(refused.result.content[0].text).toContain('Call `tracker_update` on the `nimbalyst-team` server');
     expect(unknown.error).toEqual({ code: -32602, message: 'Unknown tool: nope' });
+  });
+
+  it('reads a request containing Unicode line separators as one message', async () => {
+    const input = new PassThrough();
+    const output = new PassThrough();
+    let written = '';
+    output.on('data', (chunk) => (written += chunk));
+    const done = runStdioServer({ tools, serverInfo: info, input, output });
+    input.end(`${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'echo', arguments: { text: 'a\u2028b\u2029c' } } })}\n`);
+    await done;
+
+    const responses = written.trim().split('\n').map((line) => JSON.parse(line));
+    expect(responses).toEqual([
+      { jsonrpc: '2.0', id: 1, result: { content: [{ type: 'text', text: '{"text":"a\u2028b\u2029c"}' }] } },
+    ]);
+  });
+
+  it('serves session inputs when a request contains Unicode line separators', () => {
+    const request = JSON.stringify({ jsonrpc: '2.0', id: 'a\u2028b', method: 'ping' });
+    const stdout = execFileSync(process.execPath, [entry, 'hook', 'session-inputs'], { input: `${request}\n`, encoding: 'utf8' });
+    expect(stdout.trim().split('\n').map((line) => JSON.parse(line))).toEqual([{ jsonrpc: '2.0', id: 'a\u2028b', result: {} }]);
   });
 
   it('rejects a message that is not a request object', async () => {
