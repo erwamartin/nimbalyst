@@ -15,7 +15,7 @@
  */
 
 import { spawn, ChildProcess } from 'child_process';
-import { createInterface, Interface as ReadlineInterface } from 'readline';
+import { readNewlineDelimited } from './readNewlineDelimited';
 import {
   AgentProtocol,
   ProtocolSession,
@@ -62,7 +62,6 @@ export class CopilotACPProtocol implements AgentProtocol {
 
   private process: ChildProcess | null = null;
   private onProcessExit: ((code: number | null, signal: NodeJS.Signals | null) => void) | null = null;
-  private readline: ReadlineInterface | null = null;
   private nextRequestId = 1;
   private pendingRequests = new Map<number, PendingRequest>();
   private notificationHandlers: Array<(notification: ACPNotification) => void> = [];
@@ -109,12 +108,7 @@ export class CopilotACPProtocol implements AgentProtocol {
 
     this.process = proc;
 
-    const rl = createInterface({ input: proc.stdout! });
-    this.readline = rl;
-
-    rl.on('line', (line) => {
-      this.handleLine(line);
-    });
+    readNewlineDelimited(proc.stdout!, (line) => this.handleLine(line));
 
     proc.stderr?.on('data', (data: Buffer) => {
       console.warn('[COPILOT-ACP] stderr:', data.toString());
@@ -126,7 +120,6 @@ export class CopilotACPProtocol implements AgentProtocol {
       console.log(`[COPILOT-ACP] Process exited: code=${code}, signal=${signal}`);
       this.rejectAllPending(new Error(`Copilot process exited (code=${code})`));
       this.process = null;
-      this.readline = null;
       // The handshake belonged to that process; the next one needs its own.
       this.initialization = null;
     };
@@ -405,7 +398,6 @@ export class CopilotACPProtocol implements AgentProtocol {
     }
     this.onProcessExit = null;
     this.process = null;
-    this.readline = null;
     this.initialization = null;
     this.rejectAllPending(new Error('Protocol destroyed'));
     this.notificationHandlers = [];

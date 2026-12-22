@@ -12,7 +12,7 @@
 // logs and continues.
 
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
-import readline from 'node:readline';
+import { readNewlineDelimited } from '../readNewlineDelimited';
 import type {
   RpcId,
   RpcRequest,
@@ -71,8 +71,7 @@ export class JsonRpcClient {
     if (!this.child.stdout || !this.child.stdin) {
       throw new Error('[CodexAppServer] child process must have stdio piped');
     }
-    const rl = readline.createInterface({ input: this.child.stdout, crlfDelay: Infinity });
-    rl.on('line', (line) => this.handleLine(line));
+    readNewlineDelimited(this.child.stdout, (line) => this.handleLine(line));
     this.child.once('exit', () => this.handleExit());
     // A child that never starts emits 'error' + 'close' and NEVER 'exit' -- so
     // listening only for 'exit' left every pending request hanging until its

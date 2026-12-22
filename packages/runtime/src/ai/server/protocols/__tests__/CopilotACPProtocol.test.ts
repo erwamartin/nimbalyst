@@ -21,6 +21,24 @@ function childEnv(auditPath: string): Record<string, string | null> | undefined 
 }
 
 describe('CopilotACPProtocol', () => {
+  it('reads a reply containing Unicode line separators as one message', async () => {
+    const agent = `
+      const sessionId = 'a' + String.fromCharCode(0x2028) + 'b';
+      require('readline').createInterface({ input: process.stdin }).on('line', (line) => {
+        const { id } = JSON.parse(line);
+        if (id !== undefined) console.log(JSON.stringify({ jsonrpc: '2.0', id, result: { sessionId } }));
+      });
+    `;
+    const protocol = new CopilotACPProtocol();
+    protocol.setCommand(process.execPath, ['-e', agent]);
+    try {
+      const session = await protocol.createSession({ workspacePath: os.tmpdir() });
+      expect(session.id).toBe('a\u2028b');
+    } finally {
+      protocol.destroy();
+    }
+  }, 5000);
+
   it('never lets a shell API key reach the spawned agent, built env or fallback', async () => {
     const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'copilot-acp-env-'));
     const builtAudit = path.join(tempDir, 'built.ndjson');

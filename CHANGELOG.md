@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 <!-- Bug fixes go here -->
+- Codex and Copilot sessions no longer time out or lose messages when the conversation contains invisible Unicode line separators, such as text copied from Figma
 
 ### Removed
 <!-- Removed features go here -->
